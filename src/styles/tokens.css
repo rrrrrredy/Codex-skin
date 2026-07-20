@@ -1,0 +1,87 @@
+:root {
+  --blue-950: #073b84;
+  --blue-900: #0b4b9d;
+  --blue-800: #175aaf;
+  --blue-700: #2e75d2;
+  --blue-600: #3a85e2;
+  --blue-500: #5b9deb;
+  --blue-300: #9bc8f5;
+  --blue-200: #c5e0fd;
+  --blue-100: #e4f1ff;
+  --blue-050: #f3f9ff;
+
+  --title-gradient: linear-gradient(
+    180deg,
+    #2f70d0 0%,
+    #347fdd 50%,
+    #3b87e3 100%
+  );
+  --toolbar-gradient: linear-gradient(
+    180deg,
+    #f7fcff 0%,
+    #dbebfb 38%,
+    #d3e7fb 100%
+  );
+  --panel-title-gradient: linear-gradient(
+    180deg,
+    #f7fcff 0%,
+    #e7f1fd 55%,
+    #d8e8fa 100%
+  );
+  --section-gradient: linear-gradient(
+    180deg,
+    #f7faff 0%,
+    #edf5ff 45%,
+    #e2eefc 100%
+  );
+  --status-gradient: linear-gradient(
+    180deg,
+    #82b9f7 0%,
+    #70adf3 65%,
+    #4383da 100%
+  );
+  --button-primary: linear-gradient(
+    180deg,
+    #83bcfa 0%,
+    #4a91e5 45%,
+    #2f76cd 100%
+  );
+  --button-neutral: linear-gradient(180deg, #fff 0%, #e8f3fd 52%, #cee3f8 100%);
+  --button-close: linear-gradient(
+    180deg,
+    #ff9a79 0%,
+    #e25b41 50%,
+    #bc3027 100%
+  );
+
+  --shell-gap: #c5e0fd;
+  --canvas: #fbfcfe;
+  --panel-fill: #f7fbfe;
+  --panel-soft: #eef6fe;
+  --code-fill: #eaf3fc;
+  --input-fill: #f6f9fe;
+  --border-outer: #164f9c;
+  --border-strong: #7e9bc2;
+  --border-default: #9dbce0;
+  --border-soft: #b9d1ec;
+  --text-primary: #10151d;
+  --text-heading: #18366b;
+  --text-secondary: #51667f;
+  --link: #1d65c3;
+  --focus: #176fd0;
+  --success: #6eae20;
+  --warning: #d58a18;
+  --danger: #ce4937;
+
+  --font-ui: Tahoma, "Microsoft YaHei", "SimSun", sans-serif;
+  --font-code: Consolas, "Courier New", monospace;
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --panel-shadow:
+    0 1px 0 #fff inset, 0 0 0 1px var(--border-strong),
+    0 1px 3px rgb(31 72 125 / 24%);
+  --button-shadow:
+    0 1px 0 rgb(255 255 255 / 95%) inset, 0 -1px 0 rgb(31 78 132 / 16%) inset;
+}

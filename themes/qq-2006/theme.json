@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "qq-2006",
+  "name": "Codex 2006",
+  "version": "1.0.0",
+  "description": "A blue QQ 2006-inspired desktop frame adapted to Codex tasks, repositories, review and chat.",
+  "entrypoints": {
+    "style": "skin.css",
+    "renderer": "renderer.js"
+  },
+  "assets": {
+    "mascot": "assets/codex-blue.png",
+    "developer": "assets/developer-avatar.png"
+  },
+  "compatibility": {
+    "platforms": ["win32", "darwin"],
+    "codex": "desktop-cdp"
+  }
+}

@@ -1,0 +1,938 @@
+#!/bin/bash
+# macOS lifecycle manager for Codex QQ Skin.
+# It never edits ChatGPT.app/Codex.app. The app is launched with loopback-only CDP and its
+# signed Electron executable is reused as Node via ELECTRON_RUN_AS_NODE=1.
+set -euo pipefail
+PATH='/usr/bin:/bin:/usr/sbin:/sbin'
+export PATH
+
+PRODUCT_NAME="CodexQQSkin"
+PURGE_PHRASE="PURGE-CODEX-QQ-SKIN"
+EXPECTED_BUNDLE_ID="com.openai.codex"
+EXPECTED_TEAM_ID="2DC432GLL2"
+STATE_MARKER_NAME=".codex-qq-skin-state-root"
+ENGINE_MARKER_NAME=".codex-qq-skin-engine-root"
+LAUNCHER_MARKER_NAME=".codex-qq-skin-launcher-root"
+STATE_MARKER_CONTENT="CodexQQSkin managed state root v1"
+ENGINE_MARKER_CONTENT="CodexQQSkin managed engine root v1"
+LAUNCHER_MARKER_CONTENT="CodexQQSkin managed launcher root v1"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+DEFAULT_SOURCE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+
+COMMAND="install"
+PORT=9229
+PORT_EXPLICIT=0
+SOURCE_ROOT="$DEFAULT_SOURCE_ROOT"
+STATE_ROOT="${HOME}/Library/Application Support/${PRODUCT_NAME}"
+ENGINE_ROOT="${HOME}/.codex/codex-qq-skin"
+APP_BUNDLE=""
+APP_BUNDLE_EXPLICIT=0
+DRY_RUN=0
+LAUNCH=0
+NO_LAUNCH=0
+ASSUME_YES=0
+CONFIRM_TEXT=""
+EMBED_RESULT=0
+LAST_RESULT=""
+VERIFY_ERROR=""
+COPIED_RELEASE=""
+CORE_RESULT=""
+LIFECYCLE_LOCK_DIR=""
+LIFECYCLE_LOCK_HELD=0
+
+json_quote() {
+  local value="${1-}"
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  value=${value//$'\n'/\\n}
+  value=${value//$'\r'/\\r}
+  value=${value//$'\t'/\\t}
+  printf '"%s"' "$value"
+}
+
+json_bool() {
+  if [[ "${1:-0}" == "1" ]]; then printf 'true'; else printf 'false'; fi
+}
+
+die() {
+  local code="$1"
+  shift
+  printf '{"schema_version":1,"ok":false,"command":%s,"error":{"code":%s,"message":%s}}\n' \
+    "$(json_quote "$COMMAND")" "$(json_quote "$code")" "$(json_quote "$*")"
+  exit 1
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: ./install.sh [command] [options]
+
+Commands:
+  install     Atomically install/update the managed skin copy (default, no launch)
+  start       Start Codex with loopback CDP and apply the skin
+  status      Print machine-readable installation/session status
+  doctor      Check app authenticity, managed files, and CDP readiness
+  verify      Verify every installed file against its SHA-256 manifest
+  restore     Remove the injected skin without editing ChatGPT.app/Codex.app
+  uninstall   Restore and remove the managed engine; retain diagnostic state
+  purge       Remove all managed engine/state (two confirmations required)
+
+Options:
+  --port N                 CDP port (1024-65535; address is always 127.0.0.1)
+  --source-root PATH       Repository source root (install only)
+  --state-root PATH        State root (default: ~/Library/Application Support/CodexQQSkin)
+  --engine-root PATH       Engine root (default: ~/.codex/codex-qq-skin)
+  --app-bundle PATH        Explicit ChatGPT.app/Codex.app path (still signature-verified)
+  --launch                 Launch after install
+  --no-launch              Explicit default: install without launching
+  --dry-run                Plan only; do not write, launch, or inject
+  --yes --confirm PHRASE   Non-interactive purge; phrase is PURGE-CODEX-QQ-SKIN
+USAGE
+}
+
+if [[ $# -gt 0 && "$1" != -* ]]; then
+  COMMAND="$1"
+  shift
+fi
+
+case "$COMMAND" in
+  install|start|status|doctor|verify|restore|uninstall|purge) ;;
+  help|-h|--help) usage; exit 0 ;;
+  *) die "usage" "Unknown command: $COMMAND" ;;
+esac
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --port)
+      [[ $# -ge 2 ]] || die "usage" "--port requires a value"
+      PORT="$2"; PORT_EXPLICIT=1; shift 2 ;;
+    --source-root)
+      [[ $# -ge 2 ]] || die "usage" "--source-root requires a value"
+      SOURCE_ROOT="$2"; shift 2 ;;
+    --state-root)
+      [[ $# -ge 2 ]] || die "usage" "--state-root requires a value"
+      STATE_ROOT="$2"; shift 2 ;;
+    --engine-root)
+      [[ $# -ge 2 ]] || die "usage" "--engine-root requires a value"
+      ENGINE_ROOT="$2"; shift 2 ;;
+    --app-bundle)
+      [[ $# -ge 2 ]] || die "usage" "--app-bundle requires a value"
+      APP_BUNDLE="$2"; APP_BUNDLE_EXPLICIT=1; shift 2 ;;
+    --launch) LAUNCH=1; shift ;;
+    --no-launch) NO_LAUNCH=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --yes) ASSUME_YES=1; shift ;;
+    --confirm)
+      [[ $# -ge 2 ]] || die "usage" "--confirm requires a value"
+      CONFIRM_TEXT="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "usage" "Unknown option: $1" ;;
+  esac
+done
+
+[[ "$PORT" =~ ^[0-9]+$ ]] || die "usage" "Port must be an integer"
+(( PORT >= 1024 && PORT <= 65535 )) || die "usage" "Port must be between 1024 and 65535"
+if (( LAUNCH == 1 && NO_LAUNCH == 1 )); then die "usage" "--launch and --no-launch cannot be combined"; fi
+if [[ "$COMMAND" != "install" ]] && (( LAUNCH == 1 || NO_LAUNCH == 1 )); then
+  die "usage" "--launch/--no-launch apply only to install"
+fi
+if [[ "${CODEX_SKIN_PLATFORM_TEST:-0}" != '1' ]]; then
+  [[ "$(uname -s)" == 'Darwin' ]] || die "unsupported_platform" "This installer supports macOS only"
+  MACOS_VERSION="$(/usr/bin/sw_vers -productVersion 2>/dev/null || true)"
+  MACOS_MAJOR="${MACOS_VERSION%%.*}"
+  [[ "$MACOS_MAJOR" =~ ^[0-9]+$ ]] && (( MACOS_MAJOR >= 14 )) || die "unsupported_platform" "Codex QQ Skin requires macOS 14 or newer (found ${MACOS_VERSION:-unknown})"
+fi
+
+canonical_path() {
+  local input="$1" absolute part ancestor physical suffix=""
+  local -a stack=()
+  if [[ "$input" == /* ]]; then absolute="$input"; else absolute="$PWD/$input"; fi
+  IFS='/' read -r -a parts <<< "$absolute"
+  for part in "${parts[@]}"; do
+    case "$part" in
+      ''|'.') ;;
+      '..') if (( ${#stack[@]} > 0 )); then unset "stack[$((${#stack[@]} - 1))]"; fi ;;
+      *) stack[${#stack[@]}]="$part" ;;
+    esac
+  done
+  absolute=""
+  for part in "${stack[@]}"; do absolute="$absolute/$part"; done
+  [[ -n "$absolute" ]] || absolute='/'
+  ancestor="$absolute"
+  while [[ ! -e "$ancestor" && "$ancestor" != '/' ]]; do
+    part="${ancestor##*/}"
+    suffix="/$part$suffix"
+    ancestor="${ancestor%/*}"
+    [[ -n "$ancestor" ]] || ancestor='/'
+  done
+  [[ -d "$ancestor" ]] || die "unsafe_path" "Existing path ancestor is not a directory: $ancestor"
+  physical="$(cd "$ancestor" && pwd -P)"
+  [[ "$physical" != '/' ]] || physical=''
+  printf '%s%s' "$physical" "$suffix"
+}
+
+SOURCE_ROOT="$(canonical_path "$SOURCE_ROOT")"
+STATE_ROOT="$(canonical_path "$STATE_ROOT")"
+ENGINE_ROOT="$(canonical_path "$ENGINE_ROOT")"
+if [[ -n "$APP_BUNDLE" ]]; then APP_BUNDLE="$(canonical_path "$APP_BUNDLE")"; fi
+INSTALL_STATE="$STATE_ROOT/install-state.json"
+SESSION_STATE="$STATE_ROOT/session-status.json"
+ACTIVE_RELEASE_FILE="$STATE_ROOT/active-release"
+ACTIVE_PORT_FILE="$STATE_ROOT/active-port"
+ENGINE_ROOT_FILE="$STATE_ROOT/engine-root"
+APP_BUNDLE_FILE="$STATE_ROOT/app-bundle"
+RELEASES_ROOT="$ENGINE_ROOT/releases"
+BIN_ROOT="$STATE_ROOT/bin"
+LAUNCHER_PATH="$BIN_ROOT/codex-skin"
+
+utc_now() { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
+
+write_atomic() {
+  local target="$1"
+  local content="$2"
+  local parent temporary
+  parent="$(dirname "$target")"
+  mkdir -p "$parent"
+  temporary="$(mktemp "$parent/.tmp.XXXXXX")"
+  printf '%s' "$content" > "$temporary"
+  chmod 600 "$temporary"
+  mv -f "$temporary" "$target"
+}
+
+initialize_owned_directory() {
+  local target="$1" marker_name="$2" marker_content="$3" marker existing
+  marker="$target/$marker_name"
+  if [[ -L "$target" ]]; then die "unsafe_path" "Managed directory must not be a symbolic link: $target"; fi
+  if [[ -e "$target" ]]; then
+    [[ -d "$target" ]] || die "unsafe_path" "Managed directory path is not a directory: $target"
+    if [[ -f "$marker" && ! -L "$marker" ]]; then
+      existing="$(<"$marker")"
+      [[ "$existing" == "$marker_content" ]] || die "ownership_mismatch" "Ownership marker is invalid: $marker"
+      return
+    fi
+    if (
+      shopt -s nullglob dotglob
+      local entries=("$target"/*)
+      (( ${#entries[@]} > 0 ))
+    ); then
+      die "ownership_missing" "Refusing to adopt a non-empty directory without a valid ownership marker: $target"
+    fi
+  else
+    mkdir -p "$target"
+  fi
+  write_atomic "$marker" "$marker_content"
+}
+
+initialize_managed_ownership() {
+  initialize_owned_directory "$STATE_ROOT" "$STATE_MARKER_NAME" "$STATE_MARKER_CONTENT"
+  initialize_owned_directory "$ENGINE_ROOT" "$ENGINE_MARKER_NAME" "$ENGINE_MARKER_CONTENT"
+  local managed_symlink
+  managed_symlink="$(find "$STATE_ROOT" "$ENGINE_ROOT" -type l -print | sed -n '1p')" || die "unsafe_path" "Cannot inspect managed roots"
+  [[ -z "$managed_symlink" ]] || die "unsafe_path" "Managed roots must not contain symbolic links: $managed_symlink"
+  initialize_owned_directory "$BIN_ROOT" "$LAUNCHER_MARKER_NAME" "$LAUNCHER_MARKER_CONTENT"
+}
+
+launcher_content() {
+  cat <<'LAUNCHER'
+#!/bin/bash
+set -euo pipefail
+PATH='/usr/bin:/bin:/usr/sbin:/sbin'
+export PATH
+STATE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+IFS= read -r ENGINE_ROOT < "$STATE_ROOT/engine-root"
+IFS= read -r RELEASE < "$STATE_ROOT/active-release"
+[[ -n "$ENGINE_ROOT" && -n "$RELEASE" ]] || { echo 'Codex QQ Skin is not installed.' >&2; exit 1; }
+[[ ! -L "$ENGINE_ROOT" && -f "$ENGINE_ROOT/.codex-qq-skin-engine-root" ]] || { echo 'Managed engine ownership check failed.' >&2; exit 1; }
+[[ "$(<"$ENGINE_ROOT/.codex-qq-skin-engine-root")" == 'CodexQQSkin managed engine root v1' ]] || { echo 'Managed engine marker mismatch.' >&2; exit 1; }
+DIGEST="${RELEASE##*/}"
+[[ "$DIGEST" =~ ^[0-9a-f]{64}$ && "$RELEASE" == "$ENGINE_ROOT/releases/$DIGEST" ]] || { echo 'Managed release pointer failed containment validation.' >&2; exit 1; }
+[[ ! -L "$ENGINE_ROOT/releases" && ! -L "$RELEASE" ]] || { echo 'Managed release path must not be a symbolic link.' >&2; exit 1; }
+MANIFEST="$RELEASE/deployment-manifest.tsv"
+[[ -f "$MANIFEST" && ! -L "$MANIFEST" ]] || { echo 'Managed manifest is missing.' >&2; exit 1; }
+hash_file() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print tolower($1)}'; else sha256sum "$1" | awk '{print tolower($1)}'; fi; }
+file_bytes() { if stat -f '%z' "$1" >/dev/null 2>&1; then stat -f '%z' "$1"; else stat -c '%s' "$1"; fi; }
+[[ "$(hash_file "$MANIFEST")" == "$DIGEST" ]] || { echo 'Managed tree digest mismatch.' >&2; exit 1; }
+SYMLINKS="$(find "$RELEASE" -type l -print | sed -n '1p')" || { echo 'Cannot inspect managed release.' >&2; exit 1; }
+[[ -z "$SYMLINKS" ]] || { echo 'Managed release contains a symbolic link.' >&2; exit 1; }
+ENTRY_COUNT="$(wc -l < "$MANIFEST" | tr -d '[:space:]')"
+ACTUAL_COUNT="$(find "$RELEASE" -type f -print | wc -l | tr -d '[:space:]')"
+[[ "$((ENTRY_COUNT + 1))" == "$ACTUAL_COUNT" ]] || { echo 'Managed release contains an unexpected file.' >&2; exit 1; }
+DUPLICATE="$(cut -f3- "$MANIFEST" | LC_ALL=C sort | uniq -d | sed -n '1p')"
+[[ -z "$DUPLICATE" ]] || { echo 'Managed manifest contains a duplicate path.' >&2; exit 1; }
+grep -F $'\tinstall.sh' "$MANIFEST" >/dev/null || { echo 'Managed entrypoint is not covered by the manifest.' >&2; exit 1; }
+while IFS=$'\t' read -r HASH SIZE REL || [[ -n "${HASH}${SIZE}${REL}" ]]; do
+  [[ -n "$REL" && "$REL" != /* && "$REL" != '..' && "$REL" != ../* && "$REL" != */../* && "$REL" != './'* && "$REL" != *'/./'* && "$REL" != *'//'* && "$REL" != */'.' ]] || { echo 'Unsafe managed path.' >&2; exit 1; }
+  FILE="$RELEASE/$REL"
+  [[ -f "$FILE" && ! -L "$FILE" && "$(file_bytes "$FILE")" == "$SIZE" && "$(hash_file "$FILE")" == "$HASH" ]] || { echo "Managed file verification failed: $REL" >&2; exit 1; }
+done < "$MANIFEST"
+if [[ $# -eq 0 ]]; then set -- start; fi
+HAS_APP_BUNDLE=0
+for ARG in "$@"; do
+  [[ "$ARG" == '--app-bundle' ]] && HAS_APP_BUNDLE=1
+done
+if [[ "$HAS_APP_BUNDLE" == '0' && -f "$STATE_ROOT/app-bundle" && ! -L "$STATE_ROOT/app-bundle" ]]; then
+  IFS= read -r APP_BUNDLE < "$STATE_ROOT/app-bundle"
+  exec /bin/bash "$RELEASE/install.sh" "$@" --state-root "$STATE_ROOT" --engine-root "$ENGINE_ROOT" --app-bundle "$APP_BUNDLE"
+fi
+exec /bin/bash "$RELEASE/install.sh" "$@" --state-root "$STATE_ROOT" --engine-root "$ENGINE_ROOT"
+LAUNCHER
+}
+
+install_macos_launcher() {
+  local content
+  content="$(launcher_content)"
+  write_atomic "$LAUNCHER_PATH" "$content"
+  chmod 700 "$LAUNCHER_PATH"
+}
+
+remove_macos_launcher() {
+  local expected actual
+  if [[ ! -e "$BIN_ROOT" && ! -L "$BIN_ROOT" ]]; then return 0; fi
+  assert_owned_directory "$BIN_ROOT" "$LAUNCHER_MARKER_NAME" "$LAUNCHER_MARKER_CONTENT"
+  if [[ -f "$LAUNCHER_PATH" ]]; then
+    expected="$(launcher_content)"
+    actual="$(<"$LAUNCHER_PATH")"
+    [[ "$actual" == "$expected" ]] || die "ownership_mismatch" "Refusing to delete a modified launcher: $LAUNCHER_PATH"
+    rm -f "$LAUNCHER_PATH"
+  fi
+  rm -f "$BIN_ROOT/$LAUNCHER_MARKER_NAME"
+  rmdir "$BIN_ROOT" 2>/dev/null || die "ownership_mismatch" "Refusing to delete non-empty launcher directory: $BIN_ROOT"
+}
+
+assert_owned_directory() {
+  local target="$1" marker_name="$2" marker_content="$3" marker existing
+  if [[ ! -e "$target" && ! -L "$target" ]]; then return 0; fi
+  [[ ! -L "$target" && -d "$target" ]] || die "unsafe_path" "Refusing destructive operation on a redirected path: $target"
+  marker="$target/$marker_name"
+  [[ -f "$marker" && ! -L "$marker" ]] || die "ownership_missing" "Ownership marker is missing: $marker"
+  existing="$(<"$marker")"
+  [[ "$existing" == "$marker_content" ]] || die "ownership_mismatch" "Ownership marker is invalid: $marker"
+}
+
+sha256_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print tolower($1)}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print tolower($1)}'
+  else
+    return 127
+  fi
+}
+
+sha256_text() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | awk '{print tolower($1)}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print tolower($1)}'
+  else
+    return 127
+  fi
+}
+
+file_size() {
+  if stat -f '%z' "$1" >/dev/null 2>&1; then
+    stat -f '%z' "$1"
+  else
+    stat -c '%s' "$1"
+  fi
+}
+
+assert_source_layout() {
+  [[ -d "$SOURCE_ROOT" ]] || die "source_missing" "Source root does not exist: $SOURCE_ROOT"
+  local rel
+  for rel in \
+    install.sh \
+    macos/codex-skin \
+    core/cdp-client.mjs \
+    core/cli.mjs \
+    core/discovery.mjs \
+    core/errors.mjs \
+    core/index.mjs \
+    core/injection.mjs \
+    core/security.mjs \
+    core/session.mjs \
+    core/surface.mjs \
+    core/theme-loader.mjs \
+    core/websocket.mjs \
+    themes/qq-2006/theme.json \
+    themes/qq-2006/skin.css \
+    themes/qq-2006/renderer.js \
+    themes/qq-2006/assets/codex-blue.png \
+    themes/qq-2006/assets/developer-avatar.png; do
+    [[ -f "$SOURCE_ROOT/$rel" && ! -L "$SOURCE_ROOT/$rel" ]] || die "source_missing" "Required source file is missing or unsafe: $rel"
+  done
+}
+
+SOURCE_LIST=""
+SOURCE_MANIFEST=""
+TREE_SHA256=""
+FILE_COUNT=0
+
+cleanup_source_index() {
+  if [[ -n "$SOURCE_LIST" && -f "$SOURCE_LIST" ]]; then rm -f "$SOURCE_LIST"; fi
+  if [[ -n "$SOURCE_MANIFEST" && -f "$SOURCE_MANIFEST" ]]; then rm -f "$SOURCE_MANIFEST"; fi
+  return 0
+}
+
+cleanup_all() {
+  cleanup_source_index
+  if (( LIFECYCLE_LOCK_HELD == 1 )) && [[ -n "$LIFECYCLE_LOCK_DIR" ]]; then
+    rm -f "$LIFECYCLE_LOCK_DIR/owner"
+    rmdir "$LIFECYCLE_LOCK_DIR" 2>/dev/null || true
+  fi
+}
+trap cleanup_all EXIT
+
+acquire_lifecycle_lock() {
+  local lock_base lock_key owner="" old_umask
+  lock_base="${TMPDIR:-/tmp}"
+  lock_base="${lock_base%/}/codex-qq-skin-$(id -u)-locks"
+  [[ ! -L "$lock_base" ]] || die "unsafe_path" "Lifecycle lock root must not be a symbolic link: $lock_base"
+  old_umask="$(umask)"
+  umask 077
+  mkdir -p "$lock_base"
+  lock_key="$(printf '%s\n%s\n' "$STATE_ROOT" "$ENGINE_ROOT" | sha256_text)" || die "missing_tool" "Cannot hash the lifecycle lock scope"
+  LIFECYCLE_LOCK_DIR="$lock_base/$lock_key.lock"
+  if ! mkdir "$LIFECYCLE_LOCK_DIR" 2>/dev/null; then
+    if [[ -f "$LIFECYCLE_LOCK_DIR/owner" && ! -L "$LIFECYCLE_LOCK_DIR/owner" ]]; then
+      IFS= read -r owner < "$LIFECYCLE_LOCK_DIR/owner" || true
+    fi
+    if [[ "$owner" =~ ^[0-9]+$ ]] && ! kill -0 "$owner" 2>/dev/null; then
+      [[ -d "$LIFECYCLE_LOCK_DIR" && ! -L "$LIFECYCLE_LOCK_DIR" ]] || die "unsafe_path" "Stale lifecycle lock is not a safe directory: $LIFECYCLE_LOCK_DIR"
+      rm -f "$LIFECYCLE_LOCK_DIR/owner"
+      rmdir "$LIFECYCLE_LOCK_DIR" 2>/dev/null || die "concurrent_lifecycle" "Stale lifecycle lock could not be recovered safely: $LIFECYCLE_LOCK_DIR"
+      mkdir "$LIFECYCLE_LOCK_DIR" 2>/dev/null || die "concurrent_lifecycle" "Lifecycle lock was claimed while recovering stale state"
+      printf '%s\n' "$$" > "$LIFECYCLE_LOCK_DIR/owner"
+      LIFECYCLE_LOCK_HELD=1
+      umask "$old_umask"
+      return
+    fi
+    umask "$old_umask"
+    die "concurrent_lifecycle" "Another Codex QQ Skin lifecycle command is already running for this state/engine root (owner PID: ${owner:-unknown})"
+  fi
+  printf '%s\n' "$$" > "$LIFECYCLE_LOCK_DIR/owner"
+  LIFECYCLE_LOCK_HELD=1
+  umask "$old_umask"
+}
+
+build_source_index() {
+  local scratch rel full hash size
+  scratch="${CODEX_SKIN_SCRATCH_ROOT:-${TMPDIR:-/tmp}}"
+  mkdir -p "$scratch"
+  SOURCE_LIST="$(mktemp "$scratch/codex-qq-skin-files.XXXXXX")"
+  SOURCE_MANIFEST="$(mktemp "$scratch/codex-qq-skin-manifest.XXXXXX")"
+  (
+    cd "$SOURCE_ROOT"
+    find . \( -path './.git' -o -path './node_modules' -o -path './.venv' -o -path './.pdfdeps' \
+      -o -path './dist' -o -path './coverage' -o -path './playwright-report' -o -path './test-results' \
+      -o -path './tmp' -o -path './.codex-skin-state' \) -prune \
+      -o -type f ! -name '.DS_Store' ! -name '*.log' ! -name '*.tsbuildinfo' -print \
+      | sed 's#^\./##' | LC_ALL=C sort
+  ) > "$SOURCE_LIST"
+  : > "$SOURCE_MANIFEST"
+  FILE_COUNT=0
+  while IFS= read -r rel || [[ -n "$rel" ]]; do
+    [[ -n "$rel" ]] || continue
+    if [[ "$rel" == *$'\t'* || "$rel" == *$'\n'* || "$rel" == *$'\r'* ]]; then
+      die "unsafe_filename" "Managed filenames may not contain tabs or newlines: $rel"
+    fi
+    full="$SOURCE_ROOT/$rel"
+    hash="$(sha256_file "$full")" || die "missing_tool" "Neither shasum nor sha256sum is available"
+    size="$(file_size "$full")"
+    printf '%s\t%s\t%s\n' "$hash" "$size" "$rel" >> "$SOURCE_MANIFEST"
+    FILE_COUNT=$((FILE_COUNT + 1))
+  done < "$SOURCE_LIST"
+  TREE_SHA256="$(sha256_file "$SOURCE_MANIFEST")" || die "missing_tool" "Cannot hash the deployment manifest"
+}
+
+verify_release() {
+  local release="$1"
+  local expected="${2-}"
+  local manifest hash size rel candidate actual actual_size count=0 actual_count symlink_count expected_paths actual_paths
+  VERIFY_ERROR=""
+  manifest="$release/deployment-manifest.tsv"
+  if [[ ! -f "$manifest" ]]; then VERIFY_ERROR="deployment-manifest.tsv is missing"; return 1; fi
+  while IFS=$'\t' read -r hash size rel || [[ -n "${hash}${size}${rel}" ]]; do
+    [[ -n "$rel" ]] || { VERIFY_ERROR="Malformed deployment manifest entry"; return 1; }
+    if [[ "$rel" == /* || "$rel" == ".." || "$rel" == ../* || "$rel" == */../* || "$rel" == './'* || "$rel" == *'/./'* || "$rel" == *'//'* || "$rel" == */'.' ]]; then
+      VERIFY_ERROR="Unsafe manifest path: $rel"; return 1
+    fi
+    candidate="$release/$rel"
+    [[ -f "$candidate" ]] || { VERIFY_ERROR="Missing managed file: $rel"; return 1; }
+    actual="$(sha256_file "$candidate")" || { VERIFY_ERROR="Cannot hash: $rel"; return 1; }
+    [[ "$actual" == "$hash" ]] || { VERIFY_ERROR="Hash mismatch: $rel"; return 1; }
+    actual_size="$(file_size "$candidate")"
+    [[ "$actual_size" == "$size" ]] || { VERIFY_ERROR="Size mismatch: $rel"; return 1; }
+    count=$((count + 1))
+  done < "$manifest"
+  expected_paths="$(cut -f3- "$manifest" | LC_ALL=C sort)"
+  actual_paths="$(cd "$release" && find . -type f ! -path './deployment-manifest.tsv' -print | sed 's#^\./##' | LC_ALL=C sort)"
+  [[ "$expected_paths" == "$actual_paths" ]] || { VERIFY_ERROR="Manifest paths do not exactly match release files"; return 1; }
+  actual_count="$(find "$release" -type f -print | wc -l | tr -d '[:space:]')"
+  [[ "$actual_count" == "$((count + 1))" ]] || { VERIFY_ERROR="Unexpected unmanaged file in release"; return 1; }
+  symlink_count="$(find "$release" -type l -print | wc -l | tr -d '[:space:]')"
+  [[ "$symlink_count" == "0" ]] || { VERIFY_ERROR="Unexpected symbolic link in release"; return 1; }
+  local tree
+  tree="$(sha256_file "$manifest")" || { VERIFY_ERROR="Cannot hash deployment manifest"; return 1; }
+  if [[ -n "$expected" && "$tree" != "$expected" ]]; then VERIFY_ERROR="Tree digest differs from install state"; return 1; fi
+  VERIFIED_COUNT="$count"
+  VERIFIED_TREE="$tree"
+  return 0
+}
+
+copy_release_atomically() {
+  local release="$RELEASES_ROOT/$TREE_SHA256"
+  local staging rel source destination copied copied_size corrupt expected size
+  if [[ -d "$release" ]]; then
+    if verify_release "$release" "$TREE_SHA256"; then COPIED_RELEASE="$release"; return 0; fi
+    corrupt="${release}.corrupt-$(date -u '+%Y%m%d%H%M%S')-$$-$RANDOM"
+    mv "$release" "$corrupt"
+  fi
+  mkdir -p "$RELEASES_ROOT"
+  staging="$(mktemp -d "$RELEASES_ROOT/.staging.XXXXXX")"
+  while IFS=$'\t' read -r expected size rel || [[ -n "${expected}${size}${rel}" ]]; do
+    [[ -n "$rel" ]] || continue
+    source="$SOURCE_ROOT/$rel"
+    destination="$staging/$rel"
+    mkdir -p "$(dirname "$destination")"
+    cp -p "$source" "$destination"
+    copied="$(sha256_file "$destination")"
+    copied_size="$(file_size "$destination")"
+    if [[ "$copied" != "$expected" || "$copied_size" != "$size" ]]; then
+      rm -rf "$staging"
+      die "copy_failed" "Source changed or copy verification failed: $rel"
+    fi
+  done < "$SOURCE_MANIFEST"
+  cp "$SOURCE_MANIFEST" "$staging/deployment-manifest.tsv"
+  if ! verify_release "$staging" "$TREE_SHA256"; then
+    rm -rf "$staging"
+    die "copy_failed" "Staged release failed verification: $VERIFY_ERROR"
+  fi
+  mv "$staging" "$release"
+  COPIED_RELEASE="$release"
+}
+
+write_install_state() {
+  local installed="$1" enabled="$2" release="$3" tree="$4" port="$5" event="$6"
+  local content now
+  now="$(utc_now)"
+  content="{\"schema_version\":1,\"product\":$(json_quote "$PRODUCT_NAME"),\"installed\":$(json_bool "$installed"),\"enabled\":$(json_bool "$enabled"),\"release_path\":$(json_quote "$release"),\"tree_sha256\":$(json_quote "$tree"),\"port\":$port,\"updated_at\":$(json_quote "$now"),\"event\":$(json_quote "$event")}"
+  write_atomic "$INSTALL_STATE" "$content"
+  if [[ -n "$release" ]]; then write_atomic "$ACTIVE_RELEASE_FILE" "${release}"$'\n'; elif [[ -f "$ACTIVE_RELEASE_FILE" ]]; then rm -f "$ACTIVE_RELEASE_FILE"; fi
+  write_atomic "$ACTIVE_PORT_FILE" "${port}"$'\n'
+  write_atomic "$ENGINE_ROOT_FILE" "${ENGINE_ROOT}"$'\n'
+}
+
+load_saved_port() {
+  local saved=""
+  (( PORT_EXPLICIT == 0 )) || return 0
+  [[ -f "$ACTIVE_PORT_FILE" && ! -L "$ACTIVE_PORT_FILE" ]] || return 0
+  IFS= read -r saved < "$ACTIVE_PORT_FILE" || true
+  if [[ "$saved" =~ ^[0-9]+$ ]] && (( saved >= 1024 && saved <= 65535 )); then PORT="$saved"; fi
+}
+
+load_saved_app_bundle() {
+  local saved=""
+  (( APP_BUNDLE_EXPLICIT == 0 )) || return 0
+  [[ -e "$APP_BUNDLE_FILE" ]] || return 0
+  [[ -f "$APP_BUNDLE_FILE" && ! -L "$APP_BUNDLE_FILE" ]] || die "unsafe_path" "Saved app bundle pointer is unsafe: $APP_BUNDLE_FILE"
+  IFS= read -r saved < "$APP_BUNDLE_FILE" || true
+  [[ -n "$saved" ]] || return 0
+  APP_BUNDLE="$(canonical_path "$saved")"
+}
+
+SESSION_CHECK_ERROR=""
+session_may_be_applied() {
+  local state saved_port
+  SESSION_CHECK_ERROR=""
+  [[ -e "$SESSION_STATE" ]] || return 1
+  [[ -f "$SESSION_STATE" && ! -L "$SESSION_STATE" ]] || { SESSION_CHECK_ERROR="Session state path is unsafe: $SESSION_STATE"; return 2; }
+  if [[ "${CODEX_SKIN_PLATFORM_TEST:-0}" != '1' ]]; then
+    /usr/bin/plutil -lint "$SESSION_STATE" >/dev/null 2>&1 || { SESSION_CHECK_ERROR="Session state is invalid JSON: $SESSION_STATE"; return 2; }
+    state="$(/usr/bin/plutil -extract state raw -o - "$SESSION_STATE" 2>/dev/null || true)"
+    saved_port="$(/usr/bin/plutil -extract port raw -o - "$SESSION_STATE" 2>/dev/null || true)"
+  else
+    state="$(/usr/bin/sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SESSION_STATE" | /usr/bin/head -n 1)"
+    saved_port="$(/usr/bin/sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$SESSION_STATE" | /usr/bin/head -n 1)"
+  fi
+  if [[ "$state" == 'applied' ]] || grep -Eq '"injection"[[:space:]]*:[[:space:]]*\{' "$SESSION_STATE"; then
+    [[ "$saved_port" =~ ^[0-9]+$ && "$saved_port" == "$PORT" ]] || { SESSION_CHECK_ERROR="Saved injection belongs to CDP port ${saved_port:-unknown}, not $PORT"; return 2; }
+    return 0
+  fi
+  return 1
+}
+
+read_active_release() {
+  local release="" digest
+  if [[ -f "$ACTIVE_RELEASE_FILE" ]]; then
+    IFS= read -r release < "$ACTIVE_RELEASE_FILE" || true
+  fi
+  [[ -n "$release" ]] || return 1
+  case "$release" in "$RELEASES_ROOT"/*) ;; *) return 2 ;; esac
+  digest="${release#"$RELEASES_ROOT"/}"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 2
+  [[ "$release" == "$RELEASES_ROOT/$digest" ]] || return 2
+  printf '%s' "$release"
+}
+
+CODEX_APP=""
+CODEX_EXECUTABLE=""
+CODEX_IDENTIFIER=""
+CODEX_TEAM=""
+APP_VERIFY_ERROR=""
+
+resolve_and_verify_codex_app() {
+  local candidate info executable_name codesign_output identifier team
+  APP_VERIFY_ERROR=""
+  if [[ -n "$APP_BUNDLE" ]]; then
+    candidate="$APP_BUNDLE"
+  elif [[ -d '/Applications/ChatGPT.app' ]]; then
+    candidate='/Applications/ChatGPT.app'
+  elif [[ -d "$HOME/Applications/ChatGPT.app" ]]; then
+    candidate="$HOME/Applications/ChatGPT.app"
+  elif [[ -d '/Applications/Codex.app' ]]; then
+    candidate='/Applications/Codex.app'
+  elif [[ -d "$HOME/Applications/Codex.app" ]]; then
+    candidate="$HOME/Applications/Codex.app"
+  else
+    APP_VERIFY_ERROR="ChatGPT.app/Codex.app was not found in /Applications or ~/Applications"
+    return 1
+  fi
+  [[ -d "$candidate" ]] || { APP_VERIFY_ERROR="Codex bundle does not exist: $candidate"; return 1; }
+  info="$candidate/Contents/Info.plist"
+  [[ -f "$info" ]] || { APP_VERIFY_ERROR="Codex Info.plist is missing: $info"; return 1; }
+  identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info" 2>/dev/null || true)"
+  [[ "$identifier" == "$EXPECTED_BUNDLE_ID" ]] || { APP_VERIFY_ERROR="Unexpected bundle id '$identifier' (expected $EXPECTED_BUNDLE_ID)"; return 1; }
+  codesign_output="$(/usr/bin/codesign -dv --verbose=4 "$candidate" 2>&1 || true)"
+  team="$(printf '%s\n' "$codesign_output" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
+  [[ "$team" == "$EXPECTED_TEAM_ID" ]] || { APP_VERIFY_ERROR="Unexpected Team ID '$team' (expected $EXPECTED_TEAM_ID)"; return 1; }
+  /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || { APP_VERIFY_ERROR="ChatGPT.app/Codex.app failed strict code-signature verification"; return 1; }
+  executable_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info" 2>/dev/null || true)"
+  [[ -n "$executable_name" && "$executable_name" != */* && "$executable_name" != *..* ]] || { APP_VERIFY_ERROR="Unsafe or missing CFBundleExecutable"; return 1; }
+  [[ -x "$candidate/Contents/MacOS/$executable_name" ]] || { APP_VERIFY_ERROR="Signed Codex executable is missing"; return 1; }
+  CODEX_APP="$candidate"
+  CODEX_EXECUTABLE="$candidate/Contents/MacOS/$executable_name"
+  CODEX_IDENTIFIER="$identifier"
+  CODEX_TEAM="$team"
+  return 0
+}
+
+CDP_WEBSOCKET=""
+CDP_BINDING_ERROR=""
+cdp_http_ready() {
+  local response
+  response="$(/usr/bin/curl --silent --show-error --fail --max-time 1 "http://127.0.0.1:$PORT/json/version" 2>/dev/null || true)"
+  CDP_WEBSOCKET="$(printf '%s' "$response" | sed -n 's/.*"webSocketDebuggerUrl"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  [[ "$CDP_WEBSOCKET" == "ws://127.0.0.1:$PORT/"* ]]
+}
+
+cdp_listener_loopback_only() {
+  local output record found=0 current_pid="" pid executable
+  local -a listener_pids=()
+  CDP_BINDING_ERROR=""
+  [[ -x /usr/sbin/lsof ]] || { CDP_BINDING_ERROR="/usr/sbin/lsof is unavailable; listener binding cannot be verified"; return 1; }
+  [[ -n "$CODEX_EXECUTABLE" ]] || { CDP_BINDING_ERROR="Verified Codex executable is unavailable for listener ownership validation"; return 1; }
+  output="$(/usr/sbin/lsof -nP -a -iTCP:"$PORT" -sTCP:LISTEN -Fpn 2>/dev/null || true)"
+  while IFS= read -r record; do
+    case "$record" in
+      p*) current_pid="${record#p}" ;;
+      n*)
+        found=1
+        [[ "${record#n}" == "127.0.0.1:$PORT" ]] || { CDP_BINDING_ERROR="CDP listener is not loopback-only: ${record#n}"; return 1; }
+        [[ "$current_pid" =~ ^[0-9]+$ ]] || { CDP_BINDING_ERROR="CDP listener PID is unavailable"; return 1; }
+        listener_pids+=("$current_pid") ;;
+    esac
+  done <<< "$output"
+  (( found == 1 )) || { CDP_BINDING_ERROR="No TCP listener was visible for the CDP port"; return 1; }
+  for pid in "${listener_pids[@]}"; do
+    executable="$(/usr/sbin/lsof -nP -a -p "$pid" -d txt -Fn 2>/dev/null | /usr/bin/awk 'substr($0, 1, 1) == "n" && first == "" { first = substr($0, 2) } END { print first }')"
+    [[ "$executable" == "$CODEX_EXECUTABLE" ]] || { CDP_BINDING_ERROR="CDP listener PID $pid belongs to '$executable', not the verified Codex executable"; return 1; }
+  done
+  return 0
+}
+
+cdp_ready() {
+  cdp_http_ready && cdp_listener_loopback_only
+}
+
+wait_for_cdp() {
+  local attempt=0
+  while (( attempt < 80 )); do
+    if cdp_ready; then return 0; fi
+    sleep 0.25
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
+invoke_core() {
+  local action="$1" release="$2"
+  local cli="$release/core/cli.mjs"
+  local theme="$release/themes/qq-2006"
+  local output status
+  [[ -f "$cli" ]] || die "engine_missing" "Core CLI is missing: $cli"
+  [[ -d "$theme" ]] || die "engine_missing" "Theme is missing: $theme"
+  if [[ "$action" == "apply" ]]; then
+    set +e
+    output="$(ELECTRON_RUN_AS_NODE=1 "$CODEX_EXECUTABLE" "$cli" apply --port "$PORT" --state "$SESSION_STATE" --theme "$theme" --pretty 2>&1)"
+    status=$?
+    set -e
+  else
+    set +e
+    output="$(ELECTRON_RUN_AS_NODE=1 "$CODEX_EXECUTABLE" "$cli" "$action" --port "$PORT" --state "$SESSION_STATE" --pretty 2>&1)"
+    status=$?
+    set -e
+  fi
+  (( status == 0 )) || die "core_failed" "Core CLI $action failed ($status): $output"
+  [[ "$output" == \{* ]] || die "core_protocol" "Core CLI returned non-JSON output: $output"
+  CORE_RESULT="$output"
+}
+
+do_install() {
+  local release result previous_release="" previous_enabled=0 app_verified=0 app_error=""
+  assert_safe_leaf "$STATE_ROOT" "$PRODUCT_NAME"
+  assert_safe_leaf "$ENGINE_ROOT" 'codex-qq-skin'
+  case "$STATE_ROOT/" in "$SOURCE_ROOT/"*|"$SOURCE_ROOT/") die "unsafe_path" "Source root and state root must not overlap" ;; esac
+  case "$ENGINE_ROOT/" in "$SOURCE_ROOT/"*|"$SOURCE_ROOT/") die "unsafe_path" "Source root and engine root must not overlap" ;; esac
+  case "$SOURCE_ROOT/" in "$STATE_ROOT/"*|"$STATE_ROOT/"|"$ENGINE_ROOT/"*|"$ENGINE_ROOT/") die "unsafe_path" "Managed roots must not contain the source root" ;; esac
+  case "$STATE_ROOT/" in "$ENGINE_ROOT/"*|"$ENGINE_ROOT/") die "unsafe_path" "State root and engine root must not overlap" ;; esac
+  case "$ENGINE_ROOT/" in "$STATE_ROOT/"*|"$STATE_ROOT/") die "unsafe_path" "State root and engine root must not overlap" ;; esac
+  assert_source_layout
+  build_source_index
+  release="$RELEASES_ROOT/$TREE_SHA256"
+  previous_release="$(read_active_release 2>/dev/null || true)"
+  if [[ -f "$INSTALL_STATE" ]] && grep -q '"enabled":true' "$INSTALL_STATE" 2>/dev/null; then previous_enabled=1; fi
+  if (( previous_enabled == 1 && LAUNCH == 0 )) && [[ -n "$previous_release" && "$previous_release" != "$release" ]]; then
+    die "restore_required" "The active skin must be restored before installing a different release without --launch"
+  fi
+  if resolve_and_verify_codex_app; then
+    app_verified=1
+  else
+    app_error="$APP_VERIFY_ERROR"
+    if (( APP_BUNDLE_EXPLICIT == 1 && DRY_RUN == 0 )); then die "app_verification_failed" "$app_error"; fi
+  fi
+  if (( DRY_RUN == 1 )); then
+    printf '{"schema_version":1,"ok":true,"command":"install","dry_run":true,"launched":false,"state_root":%s,"engine_root":%s,"release_path":%s,"tree_sha256":%s,"file_count":%s,"launcher":%s,"app_verified":%s,"app_bundle":%s,"bundle_id":%s,"team_id":%s,"app_error":%s}\n' \
+      "$(json_quote "$STATE_ROOT")" "$(json_quote "$ENGINE_ROOT")" "$(json_quote "$release")" "$(json_quote "$TREE_SHA256")" "$FILE_COUNT" "$(json_quote "$LAUNCHER_PATH")" \
+      "$(json_bool "$app_verified")" "$(json_quote "${CODEX_APP:-$APP_BUNDLE}")" "$(json_quote "$CODEX_IDENTIFIER")" "$(json_quote "$CODEX_TEAM")" "$(json_quote "$app_error")"
+    return
+  fi
+  initialize_managed_ownership
+  copy_release_atomically
+  release="$COPIED_RELEASE"
+  install_macos_launcher
+  if (( app_verified == 1 )); then write_atomic "$APP_BUNDLE_FILE" "${CODEX_APP}"$'\n'; fi
+  write_install_state 1 "$previous_enabled" "$release" "$TREE_SHA256" "$PORT" "install"
+  if (( LAUNCH == 1 )); then
+    EMBED_RESULT=1
+    do_start
+    result="$LAST_RESULT"
+    EMBED_RESULT=0
+    printf '{"schema_version":1,"ok":true,"command":"install","dry_run":false,"launched":true,"state_root":%s,"engine_root":%s,"release_path":%s,"tree_sha256":%s,"file_count":%s,"launcher":%s,"start":%s}\n' \
+      "$(json_quote "$STATE_ROOT")" "$(json_quote "$ENGINE_ROOT")" "$(json_quote "$release")" "$(json_quote "$TREE_SHA256")" "$FILE_COUNT" "$(json_quote "$LAUNCHER_PATH")" "$result"
+  else
+    printf '{"schema_version":1,"ok":true,"command":"install","dry_run":false,"launched":false,"state_root":%s,"engine_root":%s,"release_path":%s,"tree_sha256":%s,"file_count":%s,"launcher":%s}\n' \
+      "$(json_quote "$STATE_ROOT")" "$(json_quote "$ENGINE_ROOT")" "$(json_quote "$release")" "$(json_quote "$TREE_SHA256")" "$FILE_COUNT" "$(json_quote "$LAUNCHER_PATH")"
+  fi
+}
+
+do_start() {
+  local release tree process_started=0 engine result
+  release="$(read_active_release)" || die "not_installed" "Codex QQ Skin is not installed"
+  verify_release "$release" "${release##*/}" || die "integrity_failed" "$VERIFY_ERROR"
+  tree="$VERIFIED_TREE"
+  resolve_and_verify_codex_app || die "app_verification_failed" "$APP_VERIFY_ERROR"
+  if (( DRY_RUN == 1 )); then
+    result="{\"schema_version\":1,\"ok\":true,\"command\":\"start\",\"dry_run\":true,\"bind_address\":\"127.0.0.1\",\"port\":$PORT,\"app_bundle\":$(json_quote "$CODEX_APP"),\"bundle_id\":$(json_quote "$CODEX_IDENTIFIER"),\"team_id\":$(json_quote "$CODEX_TEAM"),\"release_path\":$(json_quote "$release")}"
+  else
+    if cdp_http_ready; then
+      cdp_listener_loopback_only || die "unsafe_listener" "Refusing to reuse CDP port $PORT: $CDP_BINDING_ERROR"
+    else
+      /usr/bin/open -na "$CODEX_APP" --args "--remote-debugging-address=127.0.0.1" "--remote-debugging-port=$PORT" >/dev/null
+      process_started=1
+      wait_for_cdp || die "cdp_timeout" "Codex did not expose loopback CDP on 127.0.0.1:$PORT. Quit an already-running Codex instance and retry."
+    fi
+    invoke_core apply "$release"
+    engine="$CORE_RESULT"
+    write_atomic "$APP_BUNDLE_FILE" "${CODEX_APP}"$'\n'
+    write_install_state 1 1 "$release" "$tree" "$PORT" "start"
+    result="{\"schema_version\":1,\"ok\":true,\"command\":\"start\",\"dry_run\":false,\"bind_address\":\"127.0.0.1\",\"port\":$PORT,\"launched_app\":$(json_bool "$process_started"),\"bundle_id\":$(json_quote "$CODEX_IDENTIFIER"),\"team_id\":$(json_quote "$CODEX_TEAM"),\"engine\":$engine}"
+  fi
+  if (( EMBED_RESULT == 1 )); then LAST_RESULT="$result"; else printf '%s\n' "$result"; fi
+}
+
+do_status() {
+  local release="" installed=0 verified=0 enabled=0 tree="" app_found=0 cdp=0 warning=""
+  if release="$(read_active_release 2>/dev/null)"; then
+    installed=1
+    if verify_release "$release" "${release##*/}"; then verified=1; tree="$VERIFIED_TREE"; else warning="$VERIFY_ERROR"; fi
+  fi
+  if [[ -f "$INSTALL_STATE" ]] && grep -q '"enabled":true' "$INSTALL_STATE" 2>/dev/null; then enabled=1; fi
+  if resolve_and_verify_codex_app; then app_found=1; elif [[ -z "$warning" ]]; then warning="$APP_VERIFY_ERROR"; fi
+  if cdp_ready; then cdp=1; fi
+  printf '{"schema_version":1,"ok":true,"command":"status","installed":%s,"enabled":%s,"verified":%s,"state_root":%s,"engine_root":%s,"release_path":%s,"tree_sha256":%s,"bind_address":"127.0.0.1","port":%s,"cdp_ready":%s,"app_found":%s,"bundle_id":%s,"team_id":%s,"warning":%s}\n' \
+    "$(json_bool "$installed")" "$(json_bool "$enabled")" "$(json_bool "$verified")" "$(json_quote "$STATE_ROOT")" "$(json_quote "$ENGINE_ROOT")" \
+    "$(json_quote "$release")" "$(json_quote "$tree")" "$PORT" "$(json_bool "$cdp")" "$(json_bool "$app_found")" \
+    "$(json_quote "$CODEX_IDENTIFIER")" "$(json_quote "$CODEX_TEAM")" "$(json_quote "$warning")"
+}
+
+do_doctor() {
+  local release="" managed_ok=0 managed_optional=0 app_ok=0 cdp=0 overall=1 managed_detail app_detail
+  if release="$(read_active_release 2>/dev/null)" && verify_release "$release" "${release##*/}"; then
+    managed_ok=1; managed_detail="$VERIFIED_COUNT files verified"
+  else
+    managed_detail="${VERIFY_ERROR:-not installed}"
+    if [[ ! -e "$INSTALL_STATE" ]]; then
+      managed_optional=1
+    elif [[ -f "$INSTALL_STATE" && ! -L "$INSTALL_STATE" && -x /usr/bin/plutil ]] && \
+         [[ "$(/usr/bin/plutil -extract installed raw -o - "$INSTALL_STATE" 2>/dev/null || true)" == 'false' ]]; then
+      managed_optional=1
+    elif [[ "${CODEX_SKIN_PLATFORM_TEST:-0}" == '1' && -f "$INSTALL_STATE" ]] && \
+         grep -Eq '"installed"[[:space:]]*:[[:space:]]*false' "$INSTALL_STATE"; then
+      managed_optional=1
+    fi
+  fi
+  if resolve_and_verify_codex_app; then app_ok=1; app_detail="$CODEX_IDENTIFIER / $CODEX_TEAM"; else app_detail="$APP_VERIFY_ERROR"; fi
+  if cdp_ready; then cdp=1; fi
+  (( app_ok == 1 && (managed_ok == 1 || managed_optional == 1) )) || overall=0
+  printf '{"schema_version":1,"ok":%s,"command":"doctor","checks":[{"name":"macos","ok":true,"detail":%s},{"name":"loopback_only","ok":true,"detail":%s},{"name":"codex_signature","ok":%s,"detail":%s},{"name":"managed_release","ok":%s,"optional":%s,"detail":%s},{"name":"cdp_endpoint","ok":%s,"optional":true,"detail":%s}]}\n' \
+    "$(json_bool "$overall")" "$(json_quote "$(sw_vers -productVersion 2>/dev/null || uname -r)")" "$(json_quote "127.0.0.1:$PORT")" \
+    "$(json_bool "$app_ok")" "$(json_quote "$app_detail")" "$(json_bool "$managed_ok")" "$(json_bool "$managed_optional")" "$(json_quote "$managed_detail")" \
+    "$(json_bool "$cdp")" "$(json_quote "${CDP_WEBSOCKET:-not running (normal before start)}")"
+  (( overall == 1 )) || return 1
+}
+
+do_verify() {
+  local release
+  release="$(read_active_release)" || die "not_installed" "Codex QQ Skin is not installed"
+  if verify_release "$release" "${release##*/}"; then
+    printf '{"schema_version":1,"ok":true,"command":"verify","release_path":%s,"tree_sha256":%s,"checked_files":%s,"errors":[]}\n' \
+      "$(json_quote "$release")" "$(json_quote "$VERIFIED_TREE")" "$VERIFIED_COUNT"
+  else
+    printf '{"schema_version":1,"ok":false,"command":"verify","release_path":%s,"errors":[%s]}\n' \
+      "$(json_quote "$release")" "$(json_quote "$VERIFY_ERROR")"
+    return 1
+  fi
+}
+
+do_restore() {
+  local release tree engine="null" already=1 result enabled=0 listener=0 session_active=0 session_status warning="null"
+  release="$(read_active_release)" || die "not_installed" "Codex QQ Skin is not installed"
+  tree="${release##*/}"
+  if cdp_http_ready; then
+    resolve_and_verify_codex_app || die "app_verification_failed" "$APP_VERIFY_ERROR"
+    cdp_listener_loopback_only || die "unsafe_listener" "Refusing to alter restore state while CDP port $PORT is not verified loopback-only: $CDP_BINDING_ERROR"
+    listener=1
+    warning="$(json_quote "Quit Codex and reopen it normally to close the CDP listener; process ownership is intentionally not assumed.")"
+  fi
+  if ! verify_release "$release" "$tree"; then
+    (( listener == 0 )) || die "integrity_failed" "Managed release is corrupt and CDP is still reachable. Quit Codex normally, confirm the listener is gone, then retry; the corrupt core will not be executed. $VERIFY_ERROR"
+    if (( DRY_RUN == 1 )); then
+      result="{\"schema_version\":1,\"ok\":true,\"command\":\"restore\",\"dry_run\":true,\"would_remove\":false,\"skipped_corrupt_core\":true,\"cdp_confirmed_absent\":true,\"normal_restart_performed\":false,\"cdp_listener_retained\":false,\"restart_required\":false}"
+    else
+      write_install_state 1 0 "$release" "$tree" "$PORT" "restore-corrupt-core-skipped"
+      result="{\"schema_version\":1,\"ok\":true,\"command\":\"restore\",\"dry_run\":false,\"already_inactive\":true,\"skipped_corrupt_core\":true,\"cdp_confirmed_absent\":true,\"normal_restart_performed\":false,\"cdp_listener_retained\":false,\"restart_required\":false,\"warning\":$(json_quote "Corrupt core was not executed; CDP was confirmed absent.")}"
+    fi
+    if (( EMBED_RESULT == 1 )); then LAST_RESULT="$result"; else printf '%s\n' "$result"; fi
+    return
+  fi
+  tree="$VERIFIED_TREE"
+  if session_may_be_applied; then
+    session_active=1
+  else
+    session_status=$?
+    (( session_status == 1 )) || die "invalid_session_state" "$SESSION_CHECK_ERROR"
+  fi
+  if [[ -f "$INSTALL_STATE" ]] && grep -q '"enabled":true' "$INSTALL_STATE" 2>/dev/null; then enabled=1; fi
+  if (( (enabled == 1 || session_active == 1) && listener == 1 )); then already=0; fi
+  if (( DRY_RUN == 1 )); then
+    result="{\"schema_version\":1,\"ok\":true,\"command\":\"restore\",\"dry_run\":true,\"would_remove\":$(json_bool "$((1 - already))"),\"port\":$PORT,\"normal_restart_performed\":false,\"cdp_listener_retained\":$(json_bool "$listener"),\"restart_required\":$(json_bool "$listener"),\"warning\":$warning}"
+  else
+    if (( already == 0 )); then
+      [[ -n "$CODEX_EXECUTABLE" ]] || resolve_and_verify_codex_app || die "app_verification_failed" "$APP_VERIFY_ERROR"
+      invoke_core remove "$release"
+      engine="$CORE_RESULT"
+    fi
+    write_install_state 1 0 "$release" "$tree" "$PORT" "restore"
+    result="{\"schema_version\":1,\"ok\":true,\"command\":\"restore\",\"dry_run\":false,\"already_inactive\":$(json_bool "$already"),\"engine\":$engine,\"normal_restart_performed\":false,\"cdp_listener_retained\":$(json_bool "$listener"),\"restart_required\":$(json_bool "$listener"),\"warning\":$warning}"
+  fi
+  if (( EMBED_RESULT == 1 )); then LAST_RESULT="$result"; else printf '%s\n' "$result"; fi
+}
+
+assert_safe_leaf() {
+  local path="$1" expected="$2"
+  [[ "${path##*/}" == "$expected" ]] || die "unsafe_path" "Refusing destructive operation outside expected '$expected' path: $path"
+  [[ "$path" == /* && "$path" != "/$expected" ]] || die "unsafe_path" "Refusing unsafe managed path: $path"
+}
+
+do_uninstall() {
+  local restore_result='null'
+  if ! read_active_release >/dev/null 2>&1; then
+    printf '{"schema_version":1,"ok":true,"command":"uninstall","dry_run":%s,"already_uninstalled":true}\n' "$(json_bool "$DRY_RUN")"
+    return
+  fi
+  EMBED_RESULT=1
+  do_restore
+  restore_result="$LAST_RESULT"
+  EMBED_RESULT=0
+  assert_safe_leaf "$ENGINE_ROOT" 'codex-qq-skin'
+  if (( DRY_RUN == 1 )); then
+    printf '{"schema_version":1,"ok":true,"command":"uninstall","dry_run":true,"would_remove":%s,"restore":%s}\n' "$(json_quote "$ENGINE_ROOT")" "$restore_result"
+    return
+  fi
+  assert_owned_directory "$STATE_ROOT" "$STATE_MARKER_NAME" "$STATE_MARKER_CONTENT"
+  assert_owned_directory "$ENGINE_ROOT" "$ENGINE_MARKER_NAME" "$ENGINE_MARKER_CONTENT"
+  remove_macos_launcher
+  rm -rf "$ENGINE_ROOT"
+  write_install_state 0 0 "" "" "$PORT" "uninstall"
+  printf '{"schema_version":1,"ok":true,"command":"uninstall","dry_run":false,"removed":%s,"restore":%s}\n' "$(json_quote "$ENGINE_ROOT")" "$restore_result"
+}
+
+confirm_purge() {
+  local first second
+  if (( ASSUME_YES == 1 )) && [[ "$CONFIRM_TEXT" == "$PURGE_PHRASE" ]]; then return 0; fi
+  if (( ASSUME_YES == 1 )) || [[ -n "$CONFIRM_TEXT" ]]; then
+    die "confirmation_required" "Non-interactive purge requires both --yes and --confirm $PURGE_PHRASE"
+  fi
+  if ! read -r -p 'Purge removes all Codex QQ Skin state. Type YES to continue: ' first; then
+    die "confirmation_required" "Interactive confirmation is unavailable; use --yes and --confirm $PURGE_PHRASE"
+  fi
+  [[ "$first" == "YES" ]] || die "purge_cancelled" "Purge cancelled at the first confirmation"
+  if ! read -r -p "Type $PURGE_PHRASE to confirm permanently: " second; then
+    die "confirmation_required" "Second interactive confirmation was not received"
+  fi
+  [[ "$second" == "$PURGE_PHRASE" ]] || die "purge_cancelled" "Purge cancelled at the second confirmation"
+}
+
+do_purge() {
+  assert_safe_leaf "$STATE_ROOT" "$PRODUCT_NAME"
+  assert_safe_leaf "$ENGINE_ROOT" 'codex-qq-skin'
+  if (( DRY_RUN == 1 )); then
+    printf '{"schema_version":1,"ok":true,"command":"purge","dry_run":true,"would_remove":[%s,%s],"confirmation_required":["--yes",%s]}\n' \
+      "$(json_quote "$ENGINE_ROOT")" "$(json_quote "$STATE_ROOT")" "$(json_quote "--confirm $PURGE_PHRASE")"
+    return
+  fi
+  confirm_purge
+  assert_owned_directory "$STATE_ROOT" "$STATE_MARKER_NAME" "$STATE_MARKER_CONTENT"
+  assert_owned_directory "$ENGINE_ROOT" "$ENGINE_MARKER_NAME" "$ENGINE_MARKER_CONTENT"
+  [[ -d "$ENGINE_ROOT" ]] && rm -rf "$ENGINE_ROOT"
+  [[ -d "$STATE_ROOT" ]] && rm -rf "$STATE_ROOT"
+  printf '{"schema_version":1,"ok":true,"command":"purge","dry_run":false,"removed":[%s,%s]}\n' "$(json_quote "$ENGINE_ROOT")" "$(json_quote "$STATE_ROOT")"
+}
+
+load_saved_port
+load_saved_app_bundle
+
+case "$COMMAND" in
+  install|start|restore|uninstall|purge) acquire_lifecycle_lock ;;
+esac
+
+case "$COMMAND" in
+  install) do_install ;;
+  start) do_start ;;
+  status) do_status ;;
+  doctor) do_doctor ;;
+  verify) do_verify ;;
+  restore) do_restore ;;
+  uninstall) do_uninstall ;;
+  purge) do_purge ;;
+esac
