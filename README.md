@@ -109,7 +109,9 @@ pnpm dev
 pnpm release:check
 ```
 
-研究依据见 [QQ 2000–2010 视觉谱系报告](docs/research/QQ-2000-2010-visual-research.pdf)，安全边界见 [SECURITY.md](SECURITY.md)，实现结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+本仓库不依赖 GitHub Actions。发布检查在开发机器本地执行；实际安装时，目标电脑上的 Codex 仍必须依次运行 `doctor`、`install --dry-run --no-launch`、`install --no-launch` 和 `verify`。这样验证的是目标电脑上的真实官方应用身份与安装结果，而不是云端 Runner 的模拟环境。
+
+当前验证证据与尚未闭环的 macOS 实机边界见 [本地验证记录](docs/LOCAL-VERIFICATION.md)。研究依据见 [QQ 2000–2010 视觉谱系报告](docs/research/QQ-2000-2010-visual-research.pdf)，安全边界见 [SECURITY.md](SECURITY.md)，实现结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 当前兼容策略
 

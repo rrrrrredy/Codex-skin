@@ -7,3 +7,4 @@
 - 仅回环 CDP 客户端、Codex 页面指纹、主题资源校验和原子会话状态。
 - React/Vite 交互预览、响应式侧栏和跨层测试。
 - QQ 2000–2010 横纵视觉研究报告与设计选择记录。
+- 发布验收采用本地 `release:check` 与目标机 doctor/dry-run/verify，不依赖 GitHub Actions。
