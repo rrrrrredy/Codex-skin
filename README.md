@@ -31,7 +31,7 @@ Codex 2006 是一个 clean-room 实现的桌面皮肤与外置启动器。它以
 仓库：https://github.com/rrrrrredy/Codex-skin
 ```
 
-私有仓库只有被授权的 GitHub 账号或已配置凭据的 Codex 能读取。若目标是“任何人拿到链接都能安装”，必须把仓库改为 public，或发布可公开下载且带校验值的 Release；仅把私有链接发给陌生人并不会赋予访问权限。
+当前仓库是公开仓库，任何人都可以读取、审查和克隆。公开链接只解决源码获取，不会绕过目标电脑上的 `doctor`、dry-run、用户确认、应用身份校验或签名检查。
 
 完整代理安装契约见 [INSTALL_WITH_CODEX.md](INSTALL_WITH_CODEX.md)。
 
@@ -111,7 +111,7 @@ pnpm release:check
 
 本仓库不依赖 GitHub Actions。发布检查在开发机器本地执行；实际安装时，目标电脑上的 Codex 仍必须依次运行 `doctor`、`install --dry-run --no-launch`、`install --no-launch` 和 `verify`。这样验证的是目标电脑上的真实官方应用身份与安装结果，而不是云端 Runner 的模拟环境。
 
-当前验证证据与尚未闭环的 macOS 实机边界见 [本地验证记录](docs/LOCAL-VERIFICATION.md)。研究依据见 [QQ 2000–2010 视觉谱系报告](docs/research/QQ-2000-2010-visual-research.pdf)，安全边界见 [SECURITY.md](SECURITY.md)，实现结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+正式主题的双平台渲染夹具还会逐项点击审批、附件和模型菜单，并检查代码复制、工具停止、图片、上下文和停止生成等代表性原生控件可见。该夹具证明 QQ 装饰层不会遮挡这些控件，但不能代替真实 Codex 版本和真实 macOS 窗口的最终 smoke test。当前证据与未闭环边界见 [本地验证记录](docs/LOCAL-VERIFICATION.md)。研究依据见 [QQ 2000–2010 视觉谱系报告](docs/research/QQ-2000-2010-visual-research.pdf)，安全边界见 [SECURITY.md](SECURITY.md)，实现结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 当前兼容策略
 

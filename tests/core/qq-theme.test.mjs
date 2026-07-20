@@ -60,17 +60,27 @@ test("QQ 2006 desktop geometry preserves the live native Codex centre", async ()
     "--qq06-title-height: 48px",
     "--qq06-toolbar-height: 57px",
     "--qq06-top: 115px",
-    "--qq06-left: 339px",
-    "--qq06-right: 292px",
+    "--qq06-left-panel-width: clamp(240px, 19vw, 320px)",
+    "--qq06-right-panel-width: clamp(210px, 16vw, 270px)",
+    "--qq06-left: calc(var(--qq06-left-panel-width) + 19px)",
+    "--qq06-right: calc(var(--qq06-right-panel-width) + 22px)",
     "--qq06-bottom: 48px",
-    "width: 320px",
-    "width: 270px",
+    "width: var(--qq06-left-panel-width)",
+    "width: var(--qq06-right-panel-width)",
   ]) {
     assert.match(css, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   }
   assert.match(
     css,
     /body > \[data-codex-skin-native-root="true"\][\s\S]*?inset: var\(--qq06-top\) var\(--qq06-right\) var\(--qq06-bottom\) var\(--qq06-left\) !important/,
+  );
+  assert.match(
+    css,
+    /body > \[data-codex-skin-native-root="true"\][\s\S]*?overflow: visible !important/,
+  );
+  assert.match(
+    css,
+    /@media \(max-width: 1100px\)[\s\S]*?--qq06-left: 8px[\s\S]*?\.qq06-left,[\s\S]*?\.qq06-right[\s\S]*?display: none/,
   );
   assert.doesNotMatch(
     css,

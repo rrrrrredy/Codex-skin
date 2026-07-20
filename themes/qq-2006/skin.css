@@ -2,8 +2,11 @@
   --qq06-title-height: 48px;
   --qq06-toolbar-height: 57px;
   --qq06-top: 115px;
-  --qq06-left: 339px;
-  --qq06-right: 292px;
+  /* Keep a usable native Codex centre before preserving exact QQ rail widths. */
+  --qq06-left-panel-width: clamp(240px, 19vw, 320px);
+  --qq06-right-panel-width: clamp(210px, 16vw, 270px);
+  --qq06-left: calc(var(--qq06-left-panel-width) + 19px);
+  --qq06-right: calc(var(--qq06-right-panel-width) + 22px);
   --qq06-bottom: 48px;
   --qq06-blue-0: #f8fcff;
   --qq06-blue-1: #e8f4ff;
@@ -36,7 +39,8 @@
   height: auto !important;
   min-width: 0 !important;
   min-height: 0 !important;
-  overflow: hidden !important;
+  /* Native menus and approval surfaces may extend beyond the app root. */
+  overflow: visible !important;
   border: 1px solid #4d8fcb !important;
   border-radius: 7px 7px 3px 3px !important;
   background: #f8fbff !important;
@@ -317,7 +321,7 @@
   left: 8px;
   display: flex;
   flex-direction: column;
-  width: 320px;
+  width: var(--qq06-left-panel-width);
 }
 
 .qq06-right {
@@ -328,7 +332,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  width: 270px;
+  width: var(--qq06-right-panel-width);
 }
 
 .qq06-panel-head,
@@ -1152,8 +1156,12 @@
 
 @media (max-width: 1100px) {
   :root[data-codex-skin="qq-2006"] {
+    --qq06-left: 8px;
     --qq06-right: 8px;
+    --qq06-left-panel-width: 0px;
+    --qq06-right-panel-width: 0px;
   }
+  .qq06-left,
   .qq06-right {
     display: none;
   }
@@ -1167,10 +1175,6 @@
 @media (max-width: 760px) {
   :root[data-codex-skin="qq-2006"] {
     --qq06-top: 94px;
-    --qq06-left: 8px;
-  }
-  .qq06-left {
-    display: none;
   }
   .qq06-toolbar {
     height: 40px;
