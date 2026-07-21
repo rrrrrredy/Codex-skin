@@ -9,7 +9,7 @@ param(
     [int]$Port = 9229,
 
     [string]$InstallRoot,
-    [string]$SourceRoot = (Split-Path -Parent $PSScriptRoot),
+    [string]$SourceRoot,
     [string]$AppxManifestPath,
     [string]$PackageFamilyName,
 
@@ -25,13 +25,26 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+if ($Launch) {
+    [ordered]@{
+        schema_version = 1
+        ok             = $false
+        command        = $Command
+        error          = [ordered]@{
+            code    = 'usage'
+            message = 'install never starts Codex; run the separate start command after install and verify.'
+        }
+    } | ConvertTo-Json -Depth 8 -Compress
+    exit 2
+}
+if (-not $SourceRoot) { $SourceRoot = Split-Path -Parent $PSScriptRoot }
+
 try {
     Import-Module (Join-Path $PSScriptRoot 'CodexSkin.psm1') -Force
     $parameters = @{
         Command           = $Command
         Port              = $Port
         SourceRoot        = $SourceRoot
-        Launch            = $Launch
         NoLaunch          = $NoLaunch
         DryRun            = $DryRun
         Yes               = $Yes

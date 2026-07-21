@@ -1,32 +1,78 @@
 (function qq2006Renderer(api) {
   let frame = null;
-  let taskNode = null;
   let titleNode = null;
   let clockNode = null;
-  let taskSignature = null;
   let clockTimer = null;
+  const mappedNodes = new Set();
 
-  const NAV_ITEMS = Object.freeze([
-    ["new", "新建任务"],
-    ["scheduled", "已安排"],
-    ["plugin", "插件"],
-    ["site", "站点"],
-    ["pull", "拉取请求"],
-    ["chat", "聊天"],
+  const CONTROL_ROLES = Object.freeze([
+    "button",
+    "link",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "tab",
+    "switch",
+    "checkbox",
+    "radio",
+    "combobox",
+    "searchbox",
+    "textbox",
+    "option",
+    "slider",
+    "spinbutton",
+    "treeitem",
   ]);
-  const PINNED = Object.freeze([
-    "hn",
-    "hma",
-    "lingmo",
-    "notepal-app",
-    "imgcook",
-  ]);
-  const PROJECTS = Object.freeze([
-    "showdex",
-    "epubkit-electron",
-    "anyicon",
-    "prisma-schema",
-    "image-agent",
+  const CONTENTEDITABLE_SELECTOR = [
+    "[contenteditable='']",
+    "[contenteditable='true']",
+    "[contenteditable='plaintext-only']",
+  ].join(",");
+  const EDITOR_SELECTOR = ["textarea", CONTENTEDITABLE_SELECTOR].join(",");
+  const COMPOSER_CONTAINER_SELECTOR = [
+    ".composer-surface-chrome",
+    "[data-testid='composer' i]",
+    "[data-testid$='-composer' i]",
+    "[data-testid*='composer-container' i]",
+    "[aria-label='message composer' i]",
+    "[aria-label='消息编辑器' i]",
+  ].join(",");
+  const COMPOSER_INPUT_PATTERN =
+    /(?:message (?:composer|input)|send (?:a )?(?:message|prompt)|ask codex|给\s*(?:codex\s*)?发送消息|输入消息|消息输入|发送给\s*codex|向\s*codex\s*提问)/i;
+  const CONTROL_SELECTOR = [
+    "button",
+    "a[href]",
+    "input:not([type='hidden'])",
+    "textarea",
+    "select",
+    "summary",
+    "area[href]",
+    CONTENTEDITABLE_SELECTOR,
+    ...CONTROL_ROLES.map((role) => `[role='${role}']`),
+    "[tabindex]:not([tabindex='-1'])",
+  ].join(",");
+
+  const ROLE_RULES = Object.freeze([
+    ["nav-new", /(?:new (?:chat|task|thread)|新建(?:聊天|任务|会话))/i],
+    ["nav-scheduled", /(?:scheduled|automation|已安排|定时任务)/i],
+    ["nav-plugins", /(?:plugins?|插件)/i],
+    ["nav-sites", /(?:sites?|站点)/i],
+    ["nav-pull-requests", /(?:pull requests?|拉取请求)/i],
+    ["nav-projects", /(?:projects?|项目)/i],
+    ["nav-chats", /(?:chats?|threads?|会话|聊天)/i],
+    ["settings", /(?:settings?|preferences?|设置|偏好)/i],
+    ["browser", /(?:browser|chrome|浏览器)/i],
+    ["computer-use", /(?:computer use|电脑操作|计算机使用)/i],
+    ["terminal", /(?:terminal|shell|终端|命令行)/i],
+    ["review", /(?:review|diff|code review|审查|代码评审)/i],
+    ["approval-allow", /(?:allow|approve|run once|允许|批准|运行一次)/i],
+    ["approval-deny", /(?:deny|reject|拒绝)/i],
+    ["attachment", /(?:\b(?:attach|files?|folders?)\b|附件|文件|文件夹)/i],
+    ["image", /(?:image|photo|picture|图片|图像)/i],
+    ["context", /(?:context|上下文)/i],
+    ["model", /(?:model|reasoning|模型|推理)/i],
+    ["stop", /(?:stop|cancel generation|停止|取消生成)/i],
+    ["send", /(?:send|submit|发送|提交)/i],
   ]);
 
   function append(parent, tag, className, text) {
@@ -35,196 +81,57 @@
     return node;
   }
 
-  function glyph(parent, name, extraClass = "") {
-    return append(
-      parent,
-      "span",
-      `qq06-glyph qq06-glyph-${name}${extraClass ? ` ${extraClass}` : ""}`,
-    );
+  function appendImage(parent, className, source) {
+    if (!source) return null;
+    const image = append(parent, "img", className);
+    image.src = source;
+    image.alt = "";
+    image.draggable = false;
+    return image;
   }
 
-  function section(parent, label, collapsed = false) {
-    const head = append(parent, "div", "qq06-section-head");
-    append(
-      head,
-      "span",
-      `qq06-section-arrow${collapsed ? " is-collapsed" : ""}`,
-    );
-    append(head, "strong", "", label);
-    return head;
-  }
-
-  function folderList(parent, names) {
-    const list = append(parent, "ul", "qq06-folder-list");
-    for (const name of names) {
-      const item = append(list, "li", "qq06-folder-row");
-      glyph(item, "folder");
-      append(item, "span", "qq06-row-label", name);
-    }
-    return list;
-  }
-
-  function buildTitlebar() {
-    const titlebar = append(frame, "header", "qq06-titlebar");
-    const mark = append(titlebar, "span", "qq06-appmark");
-    append(mark, "span", "", ">");
-    append(mark, "span", "", "_");
-    titleNode = append(titlebar, "div", "qq06-title", "Codex 2006");
-    const controls = append(titlebar, "div", "qq06-window-controls");
-    append(controls, "span", "qq06-window-control qq06-window-minimize");
-    append(controls, "span", "qq06-window-control qq06-window-maximize");
-    append(controls, "span", "qq06-window-control qq06-window-close");
-  }
-
-  function buildToolbar() {
-    const toolbar = append(frame, "nav", "qq06-toolbar");
-    for (const [iconName, label] of NAV_ITEMS) {
-      const tool = append(toolbar, "div", "qq06-tool");
-      glyph(tool, iconName, "qq06-tool-icon");
-      append(tool, "span", "qq06-tool-label", label);
-    }
-  }
-
-  function buildLeftRail() {
-    const left = append(frame, "aside", "qq06-panel qq06-left");
-    const leftHead = append(left, "div", "qq06-panel-head qq06-brand-head");
-    const miniMark = append(leftHead, "span", "qq06-mini-mark");
-    append(miniMark, "span", "", ">_");
-    append(leftHead, "strong", "", "Codex");
-    append(leftHead, "span", "qq06-head-chevron");
-
-    const nav = append(left, "ul", "qq06-nav");
-    for (const [iconName, label] of NAV_ITEMS) {
-      const item = append(nav, "li", "qq06-nav-item");
-      glyph(item, iconName);
-      append(item, "span", "qq06-row-label", label);
-    }
-
-    const folders = append(left, "div", "qq06-folders-zone");
-    section(folders, "置顶");
-    folderList(folders, PINNED);
-    section(folders, "项目");
-    folderList(folders, PROJECTS);
-    section(left, "展开显示", true);
-    section(left, "任务");
-    taskNode = append(left, "div", "qq06-current-task", "微信发送 hello world");
-
-    const account = append(left, "div", "qq06-account");
-    const accountMark = append(account, "span", "qq06-account-mark");
-    append(accountMark, "span", "", ">_");
-    const accountCopy = append(account, "span", "qq06-account-copy");
-    append(accountCopy, "strong", "", "Song Luo");
-    const accountState = append(accountCopy, "span", "qq06-account-state");
-    append(accountState, "i", "qq06-online-dot");
-    append(accountState, "span", "", "在线");
-    append(accountState, "i", "qq06-small-caret");
-
-    const search = append(left, "div", "qq06-search");
-    glyph(search, "search");
-    append(search, "span", "", "搜索...");
-  }
-
-  function addProfileActions(parent) {
-    const actions = append(parent, "div", "qq06-profile-actions");
-    for (const iconName of ["terminal", "star", "mail", "agents", "artifact"]) {
-      const action = append(actions, "span", "qq06-profile-action");
-      glyph(action, iconName);
-    }
-  }
-
-  function buildRightRail() {
-    const right = append(frame, "aside", "qq06-right");
-
-    const profile = append(right, "section", "qq06-panel qq06-profile-card");
-    const rightHead = append(
-      profile,
-      "div",
-      "qq06-panel-head qq06-profile-head",
-    );
-    append(rightHead, "span", "qq06-circled-x", "x");
-    append(rightHead, "strong", "", "Codex 好友");
-    append(rightHead, "span", "qq06-expand-glyph");
-    append(rightHead, "span", "qq06-head-chevron");
-
-    const stage = append(profile, "div", "qq06-mascot-stage");
-    append(stage, "span", "qq06-stage-sparkles");
-    if (api.assets.mascot) {
-      const image = append(stage, "img", "qq06-mascot-image");
-      image.src = api.assets.mascot;
-      image.alt = "";
-      image.draggable = false;
-    }
-
-    const status = append(profile, "div", "qq06-profile-status");
-    append(status, "i", "qq06-online-dot");
-    append(status, "strong", "", "Codex 小蓝");
-    append(status, "span", "qq06-level", "LV 07");
-    const bio = append(profile, "div", "qq06-signature");
-    append(bio, "span", "", "代码有问题？找我！");
-    append(bio, "strong", "", "我是你的智能伙伴 Codex");
-    append(bio, "span", "", "陪你写代码、改 Bug，");
-    append(bio, "span", "", "查文档，超可靠哒！");
-    addProfileActions(profile);
-
-    const friends = append(right, "section", "qq06-panel qq06-friends-card");
-    section(friends, "我的好友 (2/8)");
-    const developerStage = append(friends, "div", "qq06-developer-stage");
-    append(developerStage, "span", "qq06-stage-sparkles");
-    if (api.assets.developer) {
-      const developerImage = append(
-        developerStage,
-        "img",
-        "qq06-developer-image",
-      );
-      developerImage.src = api.assets.developer;
-      developerImage.alt = "";
-      developerImage.draggable = false;
-    }
-    const friendSearch = append(friends, "div", "qq06-friend-search");
-    append(friendSearch, "span", "", "查找好友...");
-    glyph(friendSearch, "search");
-  }
-
-  function buildStatusbar() {
-    const status = append(frame, "footer", "qq06-statusbar");
-    const dock = append(status, "div", "qq06-status-dock");
-    for (const iconName of [
-      "terminal",
-      "agents",
-      "star",
-      "mail",
-      "artifact",
-      "mini",
-      "plugin",
-      "grid",
-    ]) {
-      const item = append(dock, "span", "qq06-status-item");
-      glyph(item, iconName);
-    }
-    const system = append(status, "div", "qq06-system-status");
-    glyph(system, "shield");
-    append(system, "strong", "", "安全");
-    glyph(system, "signal");
-    append(system, "span", "qq06-small-caret");
-    glyph(system, "plugin");
-    clockNode = append(system, "time", "qq06-clock");
-  }
-
-  function build() {
-    if (clockTimer !== null) clearInterval(clockTimer);
-    clockTimer = null;
-    taskSignature = null;
+  function buildFrame() {
     frame = api.create("div", "qq06-frame");
     frame.setAttribute("aria-hidden", "true");
+    frame.setAttribute("role", "presentation");
     if (/Mac/i.test(navigator.platform || navigator.userAgent || "")) {
       frame.classList.add("qq06-platform-mac");
     }
-    buildTitlebar();
-    buildToolbar();
-    buildLeftRail();
-    buildRightRail();
-    buildStatusbar();
-    document.body.appendChild(frame);
+
+    const titlebar = append(frame, "header", "qq06-titlebar");
+    appendImage(titlebar, "qq06-appmark", api.assets.mascot);
+    titleNode = append(titlebar, "div", "qq06-title", "Codex 2006");
+    append(titlebar, "span", "qq06-native-controls-note", "原生窗口控件");
+
+    const right = append(frame, "aside", "qq06-right");
+    const profile = append(right, "section", "qq06-card qq06-profile-card");
+    append(profile, "div", "qq06-card-head", "Codex 好友");
+    const mascotStage = append(profile, "div", "qq06-mascot-stage");
+    appendImage(mascotStage, "qq06-mascot-image", api.assets.mascot);
+    const profileStatus = append(profile, "div", "qq06-profile-status");
+    append(profileStatus, "i", "qq06-online-dot");
+    append(profileStatus, "strong", "", "Codex 小蓝");
+    append(profileStatus, "span", "qq06-level", "LV 07");
+    const bio = append(profile, "div", "qq06-signature");
+    append(bio, "strong", "", "代码有问题？找我！");
+    append(bio, "span", "", "Codex 的真实功能都保留在左侧原生界面中。");
+
+    const developer = append(right, "section", "qq06-card qq06-developer-card");
+    append(developer, "div", "qq06-card-head", "我的好友 (2/8)");
+    const developerStage = append(developer, "div", "qq06-developer-stage");
+    appendImage(developerStage, "qq06-developer-image", api.assets.developer);
+
+    const status = append(frame, "footer", "qq06-statusbar");
+    appendImage(status, "qq06-status-avatar", api.assets.mascot);
+    append(status, "strong", "qq06-user-name", "Song Luo");
+    append(status, "i", "qq06-online-dot");
+    append(status, "span", "qq06-online-copy", "在线");
+    const system = append(status, "div", "qq06-system-status");
+    append(system, "span", "qq06-security-dot");
+    append(system, "strong", "", "安全");
+    clockNode = append(system, "time", "qq06-clock");
+
+    document.body.prepend(frame);
     updateClock();
     clockTimer = setInterval(updateClock, 30_000);
   }
@@ -235,8 +142,148 @@
     clockNode.textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
   }
 
+  function accessibleCopy(node) {
+    const labelledCopy = String(node.getAttribute("aria-labelledby") || "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((id) => document.getElementById(id)?.textContent || "")
+      .filter(Boolean)
+      .join(" ");
+    return [
+      node.getAttribute("aria-label"),
+      labelledCopy,
+      node.getAttribute("title"),
+      node.getAttribute("data-testid"),
+      node.getAttribute("name"),
+      node.getAttribute("placeholder"),
+      node.textContent,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 240);
+  }
+
+  function rememberAttribute(node, name, value) {
+    node.setAttribute(name, value);
+    mappedNodes.add(node);
+  }
+
+  function clearMapping() {
+    for (const node of mappedNodes) {
+      try {
+        node.removeAttribute("data-codex-skin-control");
+        node.removeAttribute("data-codex-skin-role");
+        node.removeAttribute("data-codex-skin-native-nav");
+        node.removeAttribute("data-codex-skin-toolbar");
+        node.removeAttribute("data-codex-skin-overlay");
+        node.removeAttribute("data-codex-skin-composer");
+        node.removeAttribute("data-codex-skin-mapped-controls");
+      } catch (_) {}
+    }
+    mappedNodes.clear();
+  }
+
+  function composerContainerFor(node, label) {
+    if (!node.matches(EDITOR_SELECTOR)) return null;
+    const explicit = node.closest(COMPOSER_CONTAINER_SELECTOR);
+    if (explicit) {
+      return explicit === node
+        ? node.closest("form, [role='form']") || node.parentElement
+        : explicit;
+    }
+    const semanticForm = node.closest("form, [role='form']");
+    return semanticForm && COMPOSER_INPUT_PATTERN.test(label)
+      ? semanticForm
+      : null;
+  }
+
+  function classifyControl(node, label, composer) {
+    if (node.matches(EDITOR_SELECTOR))
+      return composer ? "composer-input" : "generic";
+    if (node.matches("input[type='search'], [role='searchbox']"))
+      return "search";
+    if (node.matches("select, [role='combobox']")) return "select";
+    for (const [role, pattern] of ROLE_RULES) {
+      if (
+        role.startsWith("nav-") &&
+        !node.closest("nav, aside, [role='navigation']")
+      )
+        continue;
+      if (pattern.test(label)) return role;
+    }
+    if (node.matches("button[type='submit'], input[type='submit']"))
+      return "primary";
+    return "generic";
+  }
+
+  function mapNativeControls(nativeRoot) {
+    clearMapping();
+    if (!nativeRoot) return;
+
+    const navigationCounts = new Map();
+    const overlays = Array.from(
+      document.querySelectorAll(
+        "dialog, [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [popover]",
+      ),
+    ).filter((overlay) => !overlay.closest("[data-codex-skin-owned]"));
+    for (const overlay of overlays) {
+      rememberAttribute(overlay, "data-codex-skin-overlay", "true");
+    }
+
+    const controls = Array.from(
+      new Set([
+        ...nativeRoot.querySelectorAll(CONTROL_SELECTOR),
+        ...overlays.flatMap((overlay) => [
+          ...(overlay.matches(CONTROL_SELECTOR) ? [overlay] : []),
+          ...overlay.querySelectorAll(CONTROL_SELECTOR),
+        ]),
+      ]),
+    );
+    for (const control of controls) {
+      if (control.closest("[data-codex-skin-owned]")) continue;
+      const label = accessibleCopy(control);
+      const composer = composerContainerFor(control, label);
+      const role = classifyControl(control, label, composer);
+      rememberAttribute(control, "data-codex-skin-control", "true");
+      rememberAttribute(control, "data-codex-skin-role", role);
+
+      if (role.startsWith("nav-") || role === "settings") {
+        const navigation = control.closest("nav, aside, [role='navigation']");
+        if (navigation) {
+          navigationCounts.set(
+            navigation,
+            (navigationCounts.get(navigation) || 0) + 1,
+          );
+        }
+      }
+
+      if (composer)
+        rememberAttribute(composer, "data-codex-skin-composer", "true");
+    }
+
+    for (const [navigation, count] of navigationCounts) {
+      if (count >= 2)
+        rememberAttribute(navigation, "data-codex-skin-native-nav", "true");
+    }
+
+    const toolbar = Array.from(nativeRoot.querySelectorAll("header")).find(
+      (candidate) =>
+        !candidate.closest("article") &&
+        candidate.querySelectorAll(CONTROL_SELECTOR).length >= 2,
+    );
+    if (toolbar) rememberAttribute(toolbar, "data-codex-skin-toolbar", "true");
+
+    rememberAttribute(
+      nativeRoot,
+      "data-codex-skin-mapped-controls",
+      String(controls.length),
+    );
+  }
+
   function taskNames(nativeRoot) {
-    if (!nativeRoot) return [];
     const selectors = [
       '[data-testid*="thread" i]',
       '[data-testid*="task" i]',
@@ -246,11 +293,10 @@
     ];
     const seen = new Set();
     const names = [];
-    for (const node of nativeRoot.querySelectorAll(selectors.join(","))) {
-      const value = (node.getAttribute("aria-label") || node.textContent || "")
-        .replace(/\s+/g, " ")
-        .trim();
-      if (value.length < 2 || value.length > 48 || seen.has(value)) continue;
+    for (const node of nativeRoot?.querySelectorAll(selectors.join(",")) ||
+      []) {
+      const value = accessibleCopy(node);
+      if (value.length < 2 || value.length > 72 || seen.has(value)) continue;
       seen.add(value);
       names.push(value);
       if (names.length === 6) break;
@@ -258,14 +304,14 @@
     return names;
   }
 
-  function normalizedPageTitle(nativeRoot, names) {
-    const heading = nativeRoot?.querySelector('h1, [data-testid*="title" i]');
-    const candidates = [
+  function normalizedPageTitle(nativeRoot) {
+    const names = taskNames(nativeRoot);
+    const heading = nativeRoot?.querySelector("h1, [data-testid*='title' i]");
+    for (const candidate of [
       heading?.textContent || "",
       document.title || "",
       names[0] || "",
-    ];
-    for (const candidate of candidates) {
+    ]) {
       const value = candidate
         .replace(/\s+/g, " ")
         .replace(/^\s*(?:Codex|ChatGPT)(?:\s*[-|:]\s*)?/i, "")
@@ -276,29 +322,28 @@
     return "";
   }
 
-  function refreshNativeCopy(nativeRoot) {
-    const names = taskNames(nativeRoot);
-    const nextSignature = names.join("\u0000");
-    if (nextSignature !== taskSignature) {
-      taskSignature = nextSignature;
-      if (taskNode) taskNode.textContent = names[0] || "微信发送 hello world";
-    }
-    const pageTitle = normalizedPageTitle(nativeRoot, names);
-    const nextTitle = pageTitle ? `Codex 2006 - ${pageTitle}` : "Codex 2006";
-    if (titleNode && titleNode.textContent !== nextTitle)
-      titleNode.textContent = nextTitle;
-  }
-
   function refresh() {
     if (api.isDisposed()) return;
     const nativeRoot = api.markNativeRoot();
-    if (!frame || !frame.isConnected) build();
-    refreshNativeCopy(nativeRoot);
+    if (!nativeRoot) {
+      clearMapping();
+      frame?.remove();
+      frame = null;
+      return;
+    }
+    if (!frame || !frame.isConnected) buildFrame();
+    mapNativeControls(nativeRoot);
+    const pageTitle = normalizedPageTitle(nativeRoot);
+    if (titleNode)
+      titleNode.textContent = pageTitle
+        ? `Codex 2006 - ${pageTitle}`
+        : "Codex 2006";
   }
 
   function dispose() {
     if (clockTimer !== null) clearInterval(clockTimer);
     clockTimer = null;
+    clearMapping();
     frame?.remove();
     frame = null;
   }

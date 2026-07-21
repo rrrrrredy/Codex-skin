@@ -1,7 +1,13 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import {
+  contractControlIds,
+  installNativeSurfaceInteractions,
+  nativeSurfaceFixtureMarkup,
+} from "./native-surface-fixture";
 
 type ThemeManifest = {
   id: string;
@@ -17,9 +23,39 @@ type BrowserFailure = {
   source: "console" | "page";
 };
 
+type PlatformVariant = {
+  label: "Windows" | "macOS";
+  navigatorPlatform: "Win32" | "MacIntel";
+  screenshotEnvironment: string;
+};
+
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(testDirectory, "../..");
 const themeRoot = path.join(repositoryRoot, "themes", "qq-2006");
+const portalSurfaceIds = [
+  "model-menu",
+  "more-menu",
+  "terminal-panel",
+  "review-panel",
+  "browser-panel",
+  "computer-backdrop",
+  "computer-modal",
+  "settings-backdrop",
+  "settings-modal",
+] as const;
+
+const platformVariants: PlatformVariant[] = [
+  {
+    label: "Windows",
+    navigatorPlatform: "Win32",
+    screenshotEnvironment: "CODEX_SKIN_THEME_WINDOWS_SCREENSHOT_PATH",
+  },
+  {
+    label: "macOS",
+    navigatorPlatform: "MacIntel",
+    screenshotEnvironment: "CODEX_SKIN_THEME_MACOS_SCREENSHOT_PATH",
+  },
+];
 
 function containedThemePath(relativePath: string): string {
   const resolved = path.resolve(themeRoot, relativePath);
@@ -72,393 +108,560 @@ async function loadTheme() {
   return { assets, manifest, renderer, style };
 }
 
-const platformVariants = [
-  {
-    label: "Windows",
-    navigatorPlatform: "Win32",
-    screenshotEnvironment: "CODEX_SKIN_THEME_WINDOWS_SCREENSHOT_PATH",
-  },
-  {
-    label: "macOS",
-    navigatorPlatform: "MacIntel",
-    screenshotEnvironment: "CODEX_SKIN_THEME_MACOS_SCREENSHOT_PATH",
-  },
-] as const;
+function collectBrowserFailures(page: Page) {
+  const failures: BrowserFailure[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      failures.push({ message: message.text(), source: "console" });
+    }
+  });
+  page.on("pageerror", (error) => {
+    failures.push({ message: error.message, source: "page" });
+  });
+  return failures;
+}
+
+async function mountFormalTheme(
+  page: Page,
+  navigatorPlatform: PlatformVariant["navigatorPlatform"],
+  viewport = { width: 1448, height: 1085 },
+) {
+  const theme = await loadTheme();
+  expect(theme.manifest.id).toBe("qq-2006");
+  expect(Object.keys(theme.assets).sort()).toEqual(["developer", "mascot"]);
+
+  await page.setViewportSize(viewport);
+  await page.setContent(nativeSurfaceFixtureMarkup);
+  await installNativeSurfaceInteractions(page);
+  await page.addStyleTag({ content: theme.style });
+
+  await page.evaluate(
+    ({ assets, platform, renderer }) => {
+      Object.defineProperty(navigator, "platform", {
+        configurable: true,
+        value: platform,
+      });
+      const nativeRoot = document.querySelector<HTMLElement>("body > #root");
+      if (!nativeRoot) throw new Error("Mock native Codex root is missing");
+
+      let disposed = false;
+      const api = Object.freeze({
+        assets: Object.freeze(assets),
+        create(tagName: string, className = "", text?: string) {
+          const created = document.createElement(tagName);
+          created.dataset.codexSkinOwned = "qq-2006";
+          if (className) created.className = className;
+          if (text !== undefined) created.textContent = text;
+          return created;
+        },
+        isDisposed() {
+          return disposed;
+        },
+        markNativeRoot() {
+          nativeRoot.dataset.codexSkinNativeRoot = "true";
+          return nativeRoot;
+        },
+      });
+
+      document.documentElement.dataset.codexSkin = "qq-2006";
+      const rendererFactory = Function(
+        `"use strict"; return (${renderer});`,
+      )() as (themeApi: typeof api) => {
+        dispose(): void;
+        refresh(): void;
+      };
+      const controller = rendererFactory(api);
+      Object.defineProperty(window, "__CODEX_SKIN_THEME_HARNESS__", {
+        configurable: true,
+        value: Object.freeze({
+          dispose() {
+            disposed = true;
+            controller.dispose();
+          },
+          refresh: controller.refresh,
+        }),
+      });
+    },
+    {
+      assets: theme.assets,
+      platform: navigatorPlatform,
+      renderer: theme.renderer,
+    },
+  );
+
+  return theme;
+}
+
+async function expectPortalInsideViewport(page: Page, id: string) {
+  const portal = page.locator(`#${id}`);
+  await expect(portal).toBeVisible();
+  const geometry = await portal.evaluate((node) => {
+    const bounds = node.getBoundingClientRect();
+    return {
+      bottom: bounds.bottom,
+      left: bounds.left,
+      parent: node.parentElement?.tagName,
+      right: bounds.right,
+      top: bounds.top,
+      viewportHeight: window.innerHeight,
+      viewportWidth: window.innerWidth,
+      receivesPointerAtCenter: (() => {
+        const hit = document.elementFromPoint(
+          bounds.left + bounds.width / 2,
+          bounds.top + bounds.height / 2,
+        );
+        return hit === node || Boolean(hit && node.contains(hit));
+      })(),
+    };
+  });
+  expect(geometry.parent).toBe("BODY");
+  expect(geometry.receivesPointerAtCenter).toBe(true);
+  expect(geometry.left).toBeGreaterThanOrEqual(0);
+  expect(geometry.top).toBeGreaterThanOrEqual(0);
+  expect(geometry.right).toBeLessThanOrEqual(geometry.viewportWidth + 1);
+  expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewportHeight + 1);
+}
+
+async function expectContractControlInventory(page: Page) {
+  const actualIds = await page
+    .locator("[data-contract-control]")
+    .evaluateAll((nodes) => nodes.map((node) => node.id).sort());
+  expect(actualIds).toEqual([...contractControlIds].sort());
+}
+
+async function expectEveryContractControlExercised(page: Page) {
+  for (const id of contractControlIds) {
+    await expect(
+      page.locator(`#${id}`),
+      `${id} was not exercised`,
+    ).toHaveAttribute("data-interacted", "true");
+  }
+}
+
+async function exerciseEveryNativeSurface(
+  page: Page,
+  { narrow = false }: { narrow?: boolean } = {},
+) {
+  const sidebar = page.locator("#native-sidebar");
+  const sidebarTrigger = page.locator("#toggle-sidebar");
+
+  await sidebarTrigger.focus();
+  await expect(sidebarTrigger).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#open-editor")).toBeFocused();
+
+  if (narrow) {
+    await expect(sidebar).toHaveAttribute("data-open", "false");
+    await sidebarTrigger.click();
+    await expect(sidebar).toHaveAttribute("data-open", "true");
+  } else {
+    await expect(sidebar).toHaveAttribute("data-open", "true");
+    await sidebarTrigger.click();
+    await expect(sidebar).toHaveAttribute("data-open", "false");
+    await sidebarTrigger.click();
+    await expect(sidebar).toHaveAttribute("data-open", "true");
+  }
+
+  const navigationStates = [
+    ["nav-new", "新建会话：已就绪"],
+    ["nav-projects", "项目：Codex-skin"],
+    ["nav-chats", "会话：优化 KV 读写成本"],
+    ["nav-scheduled", "已排期：3 个代表性任务"],
+    ["nav-plugins", "插件：目录已打开"],
+    ["nav-sites", "Sites：项目列表已打开"],
+    ["nav-pull-requests", "拉取请求：Review 队列"],
+  ] as const;
+  for (const [id, status] of navigationStates) {
+    await page.locator(`#${id}`).click();
+    await expect(page.locator(`#${id}`)).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(page.locator("#surface-status")).toHaveText(status);
+  }
+
+  if (narrow) {
+    await page.keyboard.press("Escape");
+    await expect(sidebar).toHaveAttribute("data-open", "false");
+    await expect(sidebarTrigger).toBeFocused();
+  }
+
+  await page.locator("#open-editor").click();
+  await expect(page.locator("#editor-status")).toHaveText(
+    "编辑器：已请求打开当前文件",
+  );
+
+  await page.locator("#copy-code").click();
+  await expect(page.locator("#copy-status")).toHaveText(
+    "代码：已复制到合成剪贴板",
+  );
+  await page.locator("#stop-tool").click();
+  await expect(page.locator("#tool-status")).toHaveText("工具：已停止");
+  await expect(page.locator("#stop-tool")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  await page.locator("#deny-command").click();
+  await expect(page.locator("#approval-status")).toHaveText("已拒绝");
+  await page.locator("#approve-once").click();
+  await expect(page.locator("#approval-status")).toHaveText("已允许一次");
+
+  const composer = page.locator("#composer-input");
+  await composer.fill("验证合成原生面在 QQ 皮肤下仍可交互");
+  await expect(composer).toHaveValue("验证合成原生面在 QQ 皮肤下仍可交互");
+  for (const [id, stateId, stateText] of [
+    ["attach-file", "attachment-state", "附件：验证记录.txt"],
+    ["attach-image", "image-state", "图片：界面截图.png"],
+    ["attach-context", "context-state", "上下文：Codex-skin"],
+  ] as const) {
+    await page.locator(`#${id}`).click();
+    await expect(page.locator(`#${id}`)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.locator(`#${stateId}`)).toHaveText(stateText);
+  }
+
+  await page.locator("#environment-mode").selectOption("worktree");
+  await expect(page.locator("#context-state")).toHaveText("运行环境：Worktree");
+  await page.locator("#environment-mode").selectOption("cloud");
+  await expect(page.locator("#context-state")).toHaveText("运行环境：Cloud");
+
+  const modelTrigger = page.locator("#model-trigger");
+  await modelTrigger.click();
+  await expectPortalInsideViewport(page, "model-menu");
+  await expect(page.locator("#model-sol")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#model-menu")).toBeHidden();
+  await expect(modelTrigger).toBeFocused();
+  await modelTrigger.click();
+  await page.locator("#model-terra").click();
+  await expect(modelTrigger).toHaveText("5.6 Terra · 中");
+  await modelTrigger.click();
+  await page.locator("#model-sol").click();
+  await expect(modelTrigger).toHaveText("5.6 Sol · 高");
+
+  const generationToggle = page.locator("#generation-toggle");
+  await generationToggle.click();
+  await expect(generationToggle).toHaveAttribute("aria-label", "发送消息");
+  await expect(page.locator("#generation-status")).toHaveText("生成：已停止");
+  await generationToggle.click();
+  await expect(generationToggle).toHaveAttribute("aria-label", "停止生成");
+  await expect(page.locator("#generation-status")).toHaveText("生成：进行中");
+  await expect(
+    page.locator(".native-user-message", {
+      hasText: "验证合成原生面在 QQ 皮肤下仍可交互",
+    }),
+  ).toBeVisible();
+
+  await page.locator("#more-trigger").click();
+  await expectPortalInsideViewport(page, "more-menu");
+  await page.locator("#more-pin").click();
+  await expect(page.locator("#surface-status")).toHaveText("会话：已置顶");
+  await page.locator("#more-trigger").click();
+  await page.locator("#more-archive").click();
+  await expect(page.locator("#surface-status")).toHaveText(
+    "会话：已归档到合成列表",
+  );
+
+  await page.locator("#open-terminal").click();
+  await expectPortalInsideViewport(page, "terminal-panel");
+  await expect(page.locator("#terminal-run")).toBeFocused();
+  await page.locator("#terminal-run").click();
+  await expect(page.locator("#terminal-status")).toContainText(
+    "PASS synthetic contract",
+  );
+  await page.locator("#terminal-clear").click();
+  await expect(page.locator("#terminal-status")).toHaveText("终端：输出已清空");
+  await page.locator("#terminal-close").click();
+  await expect(page.locator("#terminal-panel")).toBeHidden();
+  await expect(page.locator("#open-terminal")).toBeFocused();
+  await page.locator("#open-terminal").click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#terminal-panel")).toBeHidden();
+  await expect(page.locator("#open-terminal")).toBeFocused();
+
+  await page.locator("#open-review").click();
+  await expectPortalInsideViewport(page, "review-panel");
+  await expect(page.locator("#review-scope")).toBeFocused();
+  await page.locator("#review-scope").click();
+  await expect(page.locator("#review-status")).toHaveText(
+    "Review：范围切换为 Last turn",
+  );
+  await page.locator("#review-comment").click();
+  await expect(page.locator("#review-status")).toHaveText(
+    "Review：已添加 1 条行内评论",
+  );
+  await page.locator("#review-stage").click();
+  await expect(page.locator("#review-status")).toHaveText(
+    "Review：代表性变更已 Stage",
+  );
+  await page.locator("#review-close").click();
+  await expect(page.locator("#review-panel")).toBeHidden();
+
+  await page.locator("#open-browser").click();
+  await expectPortalInsideViewport(page, "browser-panel");
+  await expect(page.locator("#browser-allow")).toBeFocused();
+  await page.locator("#browser-allow").click();
+  await expect(page.locator("#browser-status")).toHaveText(
+    "Browser：localhost 已允许",
+  );
+  await page.locator("#browser-screenshot").click();
+  await expect(page.locator("#browser-status")).toHaveText(
+    "Browser：已截取合成页面",
+  );
+  await page.locator("#browser-close").click();
+  await expect(page.locator("#browser-panel")).toBeHidden();
+
+  await page.locator("#open-computer").click();
+  await expectPortalInsideViewport(page, "computer-modal");
+  await expect(page.locator("#computer-backdrop")).toBeVisible();
+  await expect(page.locator("#computer-allow")).toBeFocused();
+  await page.locator("#computer-allow").click();
+  await expect(page.locator("#computer-status")).toHaveText(
+    "Computer Use：已允许本次",
+  );
+  await page.locator("#computer-close").click();
+  await expect(page.locator("#computer-modal")).toBeHidden();
+  await expect(page.locator("#computer-backdrop")).toBeHidden();
+
+  const settingsTrigger = page.locator("#open-settings");
+  await settingsTrigger.click();
+  await expectPortalInsideViewport(page, "settings-modal");
+  await expect(page.locator("#settings-backdrop")).toBeVisible();
+  await expect(page.locator("#settings-theme")).toBeFocused();
+  await page.locator("#settings-theme").click();
+  await expect(page.locator("#settings-theme")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-native-theme",
+    "dim",
+  );
+  await page.locator("#settings-notifications").click();
+  await expect(page.locator("#settings-notifications")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  for (const id of [
+    "settings-general",
+    "settings-profile",
+    "settings-shortcuts",
+    "settings-pets",
+    "settings-browser",
+    "settings-computer",
+    "settings-personalization",
+    "settings-suggested",
+    "settings-memories",
+    "settings-archived",
+    "settings-popout",
+  ]) {
+    await page.locator(`#${id}`).click();
+    await expect(page.locator("#settings-status")).toContainText(
+      id.replace("settings-", ""),
+    );
+  }
+  await page.locator("#settings-close").click();
+  await expect(page.locator("#settings-modal")).toBeHidden();
+  await expect(page.locator("#settings-backdrop")).toBeHidden();
+  await settingsTrigger.click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#settings-modal")).toBeHidden();
+  await expect(settingsTrigger).toBeFocused();
+
+  await expectEveryContractControlExercised(page);
+}
+
+async function expectCommonThemeContract(page: Page) {
+  await expect(page.locator(".qq06-frame")).toHaveCount(1);
+  await expect(page.locator(".qq06-title")).toHaveText(
+    "Codex 2006 - 优化 KV 读写成本",
+  );
+  await expect(page.locator("body > #root")).toHaveAttribute(
+    "data-codex-skin-native-root",
+    "true",
+  );
+  for (const id of portalSurfaceIds) {
+    await expect(page.locator(`#${id}`)).not.toHaveAttribute(
+      "data-codex-skin-native-surface",
+      /.+/,
+    );
+  }
+
+  const layering = await page.evaluate(() => {
+    const frame = document.querySelector<HTMLElement>(".qq06-frame")!;
+    const nativeRoot = document.querySelector<HTMLElement>("body > #root")!;
+    const settingsPortal =
+      document.querySelector<HTMLElement>("#settings-modal")!;
+    const follows = (later: Node, earlier: Node) =>
+      Boolean(
+        earlier.compareDocumentPosition(later) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    return {
+      frameBeforeNativeRoot: follows(nativeRoot, frame),
+      framePointerEvents: getComputedStyle(frame).pointerEvents,
+      frameZIndex: getComputedStyle(frame).zIndex,
+      nativeOverflow: getComputedStyle(nativeRoot).overflow,
+      nativePointerEvents: getComputedStyle(nativeRoot).pointerEvents,
+      nativeRootBeforePortal: follows(settingsPortal, nativeRoot),
+      nativeRootZIndex: getComputedStyle(nativeRoot).zIndex,
+      portalZIndex: getComputedStyle(settingsPortal).zIndex,
+    };
+  });
+  expect(layering.frameBeforeNativeRoot).toBe(true);
+  expect(layering.framePointerEvents).toBe("none");
+  expect(layering.frameZIndex).toBe("0");
+  expect(layering.nativePointerEvents).toBe("auto");
+  expect(layering.nativeOverflow).toBe("visible");
+  expect(layering.nativeRootBeforePortal).toBe(true);
+  expect(layering.nativeRootZIndex).toBe("auto");
+  expect(layering.portalZIndex).toBe("auto");
+
+  await expect(page.locator(".native-header")).toHaveAttribute(
+    "data-codex-skin-toolbar",
+    "true",
+  );
+  await expect(page.locator("#native-sidebar .native-nav")).toHaveAttribute(
+    "data-codex-skin-native-nav",
+    "true",
+  );
+  await expect(page.locator(".native-composer")).toHaveAttribute(
+    "data-codex-skin-composer",
+    "true",
+  );
+  for (const id of [
+    "model-menu",
+    "more-menu",
+    "terminal-panel",
+    "review-panel",
+    "browser-panel",
+    "computer-modal",
+    "settings-modal",
+  ]) {
+    await expect(page.locator(`#${id}`)).toHaveAttribute(
+      "data-codex-skin-overlay",
+      "true",
+    );
+  }
+
+  const expectedRoles = {
+    "nav-new": "nav-new",
+    "nav-projects": "nav-projects",
+    "nav-chats": "nav-chats",
+    "nav-scheduled": "nav-scheduled",
+    "nav-plugins": "nav-plugins",
+    "nav-sites": "nav-sites",
+    "nav-pull-requests": "nav-pull-requests",
+    "open-terminal": "terminal",
+    "open-review": "review",
+    "open-browser": "browser",
+    "open-computer": "computer-use",
+    "open-settings": "settings",
+    "approve-once": "approval-allow",
+    "deny-command": "approval-deny",
+    "attach-file": "attachment",
+    "attach-image": "image",
+    "attach-context": "context",
+    "environment-mode": "select",
+    "model-trigger": "model",
+    "generation-toggle": "stop",
+    "composer-input": "composer-input",
+    "settings-archived": "generic",
+    "settings-browser": "browser",
+    "settings-computer": "computer-use",
+    "more-archive": "generic",
+  } as const;
+  for (const [id, role] of Object.entries(expectedRoles)) {
+    await expect(page.locator(`#${id}`)).toHaveAttribute(
+      "data-codex-skin-role",
+      role,
+    );
+  }
+}
+
+async function expectDesktopGeometry(page: Page, platform: PlatformVariant) {
+  const geometry = await page.evaluate(() => {
+    function rect(selector: string) {
+      const target = document.querySelector<HTMLElement>(selector);
+      if (!target) throw new Error(`Missing geometry target: ${selector}`);
+      const bounds = target.getBoundingClientRect();
+      return {
+        height: bounds.height,
+        left: bounds.left,
+        right: bounds.right,
+        top: bounds.top,
+        width: bounds.width,
+      };
+    }
+    return {
+      native: rect("body > #root"),
+      right: rect(".qq06-right"),
+      status: rect(".qq06-statusbar"),
+      title: rect(".qq06-titlebar"),
+    };
+  });
+
+  expect(geometry.title.height).toBe(48);
+  expect(geometry.status.height).toBe(48);
+  expect(geometry.right.width).toBeGreaterThan(231);
+  expect(geometry.right.width).toBeLessThan(233);
+  expect(geometry.native.width).toBeGreaterThanOrEqual(1185);
+  expect(geometry.native.left).toBe(8);
+  expect(geometry.native.right).toBeGreaterThan(1193);
+  expect(geometry.native.top).toBe(56);
+
+  await expect(
+    page.locator(".qq06-window-control, .qq06-toolbar, .qq06-left"),
+  ).toHaveCount(0);
+
+  if (platform.label === "macOS") {
+    await expect(page.locator(".qq06-frame")).toHaveClass(/qq06-platform-mac/);
+  } else {
+    await expect(page.locator(".qq06-frame")).not.toHaveClass(
+      /qq06-platform-mac/,
+    );
+  }
+}
+
+async function expectThemeAssets(page: Page) {
+  for (const selector of [".qq06-mascot-image", ".qq06-developer-image"]) {
+    const image = page.locator(selector);
+    await expect(image).toHaveAttribute("src", /^data:image\/png;base64,/);
+    await expect
+      .poll(() =>
+        image.evaluate((node: HTMLImageElement) => ({
+          complete: node.complete,
+          naturalHeight: node.naturalHeight,
+          naturalWidth: node.naturalWidth,
+        })),
+      )
+      .toMatchObject({
+        complete: true,
+        naturalHeight: 1254,
+        naturalWidth: 1254,
+      });
+  }
+}
 
 for (const platform of platformVariants) {
-  test(`formal QQ 2006 theme preserves native Codex controls (${platform.label})`, async ({
+  test(`synthetic native-surface invariance contract (${platform.label})`, async ({
     page,
   }, testInfo) => {
     test.skip(
       testInfo.project.name !== "chromium-desktop",
-      "exact native-size geometry contract",
+      "formal synthetic contract runs once per platform branch",
     );
+    const failures = collectBrowserFailures(page);
 
-    const failures: BrowserFailure[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") {
-        failures.push({ message: message.text(), source: "console" });
-      }
-    });
-    page.on("pageerror", (error) => {
-      failures.push({ message: error.message, source: "page" });
-    });
-
-    const theme = await loadTheme();
-    expect(theme.manifest.id).toBe("qq-2006");
-    expect(Object.keys(theme.assets).sort()).toEqual(["developer", "mascot"]);
-
-    await page.setViewportSize({ width: 1448, height: 1085 });
-    await page.setContent(`<!doctype html>
-    <html lang="zh-CN">
-      <head>
-        <meta charset="utf-8" />
-        <title>Codex - 优化 KV 读写成本</title>
-        <style>
-          html, body, #root { width: 100%; height: 100%; margin: 0; }
-          body { color: #243449; background: #edf2f7; font: 13px/1.45 Inter, "Segoe UI", "PingFang SC", sans-serif; }
-          button, textarea { font: inherit; }
-          button { cursor: pointer; }
-          .native-shell { position: relative; display: grid; grid-template-rows: 58px minmax(0, 1fr) 184px; height: 100%; overflow: visible; background: #f8fafc; }
-          .native-header { display: flex; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid #d9e1eb; background: rgba(255,255,255,.96); }
-          .native-icon-button, .native-secondary, .native-tool-button, .native-approval button, .native-model-menu button { border: 1px solid #c8d3df; border-radius: 7px; color: #304156; background: #fff; box-shadow: 0 1px 1px rgba(20,45,75,.04); }
-          .native-icon-button { width: 32px; height: 32px; padding: 0; }
-          .native-header-copy { min-width: 0; flex: 1; }
-          .native-kicker { display: block; color: #718096; font-size: 11px; }
-          .native-header h1 { margin: 1px 0 0; overflow: hidden; font-size: 16px; text-overflow: ellipsis; white-space: nowrap; }
-          .native-header-actions { display: flex; gap: 7px; }
-          .native-secondary { min-height: 32px; padding: 0 11px; }
-          .native-feed { min-height: 0; overflow: auto; padding: 20px 26px 12px; background: linear-gradient(#fbfcfe, #f5f8fc); }
-          .native-message { max-width: 720px; margin: 0 auto; }
-          .native-message-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: #1e3450; }
-          .native-avatar { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: #d9fbff; background: linear-gradient(#347dd3, #1a3f7e); font: 700 11px Consolas, monospace; }
-          .native-message p { margin: 7px 0; }
-          .native-code { margin-top: 10px; overflow: hidden; border: 1px solid #c9d5e2; border-radius: 8px; background: #f5f8fb; }
-          .native-code-head { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 10px; border-bottom: 1px solid #d5dee8; color: #5d6c7e; background: #fff; }
-          .native-code button { border: 0; color: #356a9c; background: transparent; }
-          .native-code pre { margin: 0; padding: 11px 13px; overflow: auto; color: #16375d; background: #edf4fa; }
-          .native-state-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; max-width: 720px; margin: 12px auto 0; }
-          .native-card { min-width: 0; padding: 11px 12px; border: 1px solid #cbd7e4; border-radius: 9px; background: #fff; box-shadow: 0 2px 8px rgba(28,62,96,.06); }
-          .native-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
-          .native-card-head strong { flex: 1; }
-          .native-running { width: 8px; height: 8px; border-radius: 50%; background: #2d8bda; box-shadow: 0 0 0 3px #dceeff; }
-          .native-command { display: block; margin: 6px 0; overflow: hidden; color: #2f4e6f; text-overflow: ellipsis; white-space: nowrap; }
-          .native-tool-button { padding: 4px 8px; }
-          .native-approval p { min-height: 38px; margin: 5px 0 9px; color: #526275; }
-          .native-approval-actions { display: flex; align-items: center; gap: 7px; }
-          .native-approval button { padding: 5px 9px; }
-          .native-approval .primary { border-color: #2770b9; color: #fff; background: #2f7dc8; }
-          .native-approval output { margin-left: auto; color: #237448; font-size: 11px; }
-          .native-composer { position: relative; margin: 0 18px 14px; padding: 10px 12px 9px; overflow: visible; border: 1px solid #b9c8d9; border-radius: 11px; background: #fff; box-shadow: 0 3px 12px rgba(31,61,91,.10); }
-          .native-attachment-state { display: inline-flex; align-items: center; min-height: 22px; margin-bottom: 4px; padding: 0 7px; border-radius: 5px; color: #4e6175; background: #eef3f8; }
-          .native-composer textarea { display: block; box-sizing: border-box; width: 100%; height: 62px; resize: none; border: 0; outline: 0; color: #243449; background: transparent; }
-          .native-composer-tools { display: flex; align-items: center; gap: 7px; border-top: 1px solid #edf1f5; padding-top: 8px; }
-          .native-tool-button { min-height: 29px; }
-          .native-tool-spacer { flex: 1; }
-          .native-stop { border-color: #b53b37; color: #fff; background: #c94a44; }
-          .native-model-menu { position: fixed; right: 302px; bottom: 220px; z-index: 40; display: grid; width: 210px; gap: 4px; padding: 7px; border: 1px solid #aebdcd; border-radius: 9px; background: #fff; box-shadow: 0 12px 34px rgba(21,47,78,.24); }
-          .native-model-menu[hidden] { display: none; }
-          .native-model-menu button { padding: 8px 9px; text-align: left; }
-          .native-model-menu button[aria-current="true"] { color: #155f9e; background: #e8f3fc; }
-        </style>
-      </head>
-      <body>
-        <div id="root">
-          <main class="native-shell main-surface" role="main">
-            <header class="native-header">
-              <button aria-label="切换侧栏" class="native-icon-button" type="button">☰</button>
-              <div class="native-header-copy">
-                <span class="native-kicker">任务 · Codex-skin</span>
-                <h1>优化 KV 读写成本</h1>
-              </div>
-              <div class="native-header-actions">
-                <button class="native-secondary" type="button">在编辑器中打开</button>
-                <button aria-label="更多操作" class="native-icon-button" type="button">•••</button>
-              </div>
-            </header>
-            <section class="native-feed" aria-label="对话">
-              <article class="native-message">
-                <header class="native-message-head"><span class="native-avatar">&gt;_</span><strong>Codex</strong><span>刚刚</span></header>
-                <p>结构确认没问题。QQ 外壳只负责视觉，原生任务、代码、审批与 Composer 保持在可交互中栏。</p>
-                <p>现在补运行记录并保留所有原生操作入口：</p>
-                <div class="native-code">
-                  <div class="native-code-head"><span>powershell</span><button aria-label="复制代码" type="button">复制代码</button></div>
-                  <pre><code>pnpm release:check
-powershell -File .\install.ps1 verify</code></pre>
-                </div>
-              </article>
-              <div class="native-state-grid">
-                <section aria-label="工具运行" class="native-card">
-                  <header class="native-card-head"><span class="native-running"></span><strong>终端正在运行</strong><button aria-label="停止工具" class="native-tool-button" type="button">停止</button></header>
-                  <code class="native-command">pnpm release:check</code>
-                  <span>构建、核心测试和界面检查进行中…</span>
-                </section>
-                <section aria-label="命令审批" class="native-card native-approval">
-                  <header class="native-card-head"><strong>需要你的批准</strong><span>本机命令</span></header>
-                  <p>Codex 请求执行只读状态检查，不会安装或启动应用。</p>
-                  <div class="native-approval-actions">
-                    <button class="primary" id="approve-once" type="button">允许一次</button>
-                    <button id="deny-command" type="button">拒绝</button>
-                    <output id="approval-status">等待选择</output>
-                  </div>
-                </section>
-              </div>
-            </section>
-            <form class="native-composer composer-surface-chrome">
-              <span class="native-attachment-state" id="attachment-state">未添加附件</span>
-              <textarea aria-label="给 Codex 发送消息" placeholder="要求后续变更">继续完善皮肤，同时保留 Codex 的原生按钮和工作流。</textarea>
-              <div class="native-composer-tools">
-                <button aria-label="添加附件" aria-pressed="false" class="native-tool-button" id="attach-file" type="button">＋ 附件</button>
-                <button aria-label="添加图片" class="native-tool-button" type="button">图片</button>
-                <button aria-label="添加上下文" class="native-tool-button" type="button">上下文</button>
-                <span class="native-tool-spacer"></span>
-                <button aria-expanded="false" aria-haspopup="menu" class="native-tool-button" id="model-trigger" type="button">5.6 Sol 高</button>
-                <button aria-label="停止生成" class="native-tool-button native-stop" type="button">■ 停止</button>
-              </div>
-            </form>
-          </main>
-        </div>
-        <div aria-label="模型选择" class="native-model-menu" hidden id="model-menu" role="menu">
-          <button aria-current="true" role="menuitem" type="button">5.6 Sol · 高</button>
-          <button role="menuitem" type="button">5.6 Terra · 中</button>
-        </div>
-      </body>
-    </html>`);
-    await page.evaluate(() => {
-      const approval =
-        document.querySelector<HTMLButtonElement>("#approve-once");
-      const approvalStatus =
-        document.querySelector<HTMLOutputElement>("#approval-status");
-      const attachment =
-        document.querySelector<HTMLButtonElement>("#attach-file");
-      const attachmentState =
-        document.querySelector<HTMLElement>("#attachment-state");
-      const modelTrigger =
-        document.querySelector<HTMLButtonElement>("#model-trigger");
-      const modelMenu = document.querySelector<HTMLElement>("#model-menu");
-      approval?.addEventListener("click", () => {
-        if (approvalStatus) approvalStatus.textContent = "已允许一次";
-      });
-      attachment?.addEventListener("click", () => {
-        attachment.setAttribute("aria-pressed", "true");
-        if (attachmentState)
-          attachmentState.textContent = "已添加：验证记录.txt";
-      });
-      modelTrigger?.addEventListener("click", () => {
-        if (!modelMenu) return;
-        modelMenu.hidden = !modelMenu.hidden;
-        modelTrigger.setAttribute("aria-expanded", String(!modelMenu.hidden));
-      });
-    });
-    await page.addStyleTag({ content: theme.style });
-
-    await page.evaluate(
-      ({ assets, navigatorPlatform, renderer }) => {
-        Object.defineProperty(navigator, "platform", {
-          configurable: true,
-          value: navigatorPlatform,
-        });
-        const nativeRoot = document.querySelector<HTMLElement>("body > #root");
-        if (!nativeRoot) throw new Error("Mock native Codex root is missing");
-
-        let disposed = false;
-        const api = Object.freeze({
-          assets: Object.freeze(assets),
-          create(tagName: string, className = "", text?: string) {
-            const element = document.createElement(tagName);
-            element.dataset.codexSkinOwned = "qq-2006";
-            if (className) element.className = className;
-            if (text !== undefined) element.textContent = text;
-            return element;
-          },
-          isDisposed() {
-            return disposed;
-          },
-          markNativeRoot() {
-            nativeRoot.dataset.codexSkinNativeRoot = "true";
-            for (const node of Array.from(document.body.children)) {
-              if (node.hasAttribute("data-codex-skin-owned")) continue;
-              node.setAttribute("data-codex-skin-native-surface", "true");
-            }
-            return nativeRoot;
-          },
-        });
-
-        document.documentElement.dataset.codexSkin = "qq-2006";
-        const rendererFactory = Function(
-          `"use strict"; return (${renderer});`,
-        )() as (themeApi: typeof api) => {
-          dispose(): void;
-          refresh(): void;
-        };
-        const controller = rendererFactory(api);
-        Object.defineProperty(window, "__CODEX_SKIN_THEME_HARNESS__", {
-          configurable: true,
-          value: Object.freeze({
-            dispose() {
-              disposed = true;
-              controller.dispose();
-            },
-            refresh: controller.refresh,
-          }),
-        });
-      },
-      {
-        assets: theme.assets,
-        navigatorPlatform: platform.navigatorPlatform,
-        renderer: theme.renderer,
-      },
-    );
-
-    await expect(page.locator(".qq06-frame")).toHaveCount(1);
-    await expect(page.locator(".qq06-title")).toHaveText(
-      "Codex 2006 - 优化 KV 读写成本",
-    );
-    await expect(page.locator("body > #root")).toHaveAttribute(
-      "data-codex-skin-native-root",
-      "true",
-    );
-    await expect(page.locator("#model-menu")).toHaveAttribute(
-      "data-codex-skin-native-surface",
-      "true",
-    );
-
-    const geometry = await page.evaluate(() => {
-      function rect(selector: string) {
-        const element = document.querySelector<HTMLElement>(selector);
-        if (!element) throw new Error(`Missing geometry target: ${selector}`);
-        const bounds = element.getBoundingClientRect();
-        return {
-          bottom: bounds.bottom,
-          height: bounds.height,
-          left: bounds.left,
-          right: bounds.right,
-          top: bounds.top,
-          width: bounds.width,
-        };
-      }
-
-      const controls = Array.from(
-        document.querySelectorAll<HTMLElement>(".qq06-window-control"),
-      ).map((control) => ({
-        className: control.className,
-        ...rect(`.${control.classList[1]}`),
-      }));
-      return {
-        controls,
-        controlsGroup: rect(".qq06-window-controls"),
-        framePointerEvents: getComputedStyle(
-          document.querySelector<HTMLElement>(".qq06-frame")!,
-        ).pointerEvents,
-        left: rect(".qq06-left"),
-        native: rect("body > #root"),
-        nativeOverflow: getComputedStyle(
-          document.querySelector<HTMLElement>("body > #root")!,
-        ).overflow,
-        nativePointerEvents: getComputedStyle(
-          document.querySelector<HTMLElement>("body > #root")!,
-        ).pointerEvents,
-        right: rect(".qq06-right"),
-        title: rect(".qq06-titlebar"),
-        toolbar: rect(".qq06-toolbar"),
-      };
-    });
-
-    expect(geometry.title.height).toBe(48);
-    expect(geometry.toolbar.height).toBe(57);
-    expect(geometry.left.width).toBeGreaterThan(274);
-    expect(geometry.left.width).toBeLessThan(276);
-    expect(geometry.right.width).toBeGreaterThan(231);
-    expect(geometry.right.width).toBeLessThan(233);
-    expect(geometry.native.width).toBeGreaterThanOrEqual(899);
-    expect(geometry.native.left).toBeGreaterThan(293);
-    expect(geometry.native.right).toBeGreaterThan(1193);
-    expect(geometry.native.top).toBe(115);
-    expect(geometry.framePointerEvents).toBe("none");
-    expect(geometry.nativePointerEvents).toBe("auto");
-    expect(geometry.nativeOverflow).toBe("visible");
-
-    if (platform.label === "macOS") {
-      await expect(page.locator(".qq06-frame")).toHaveClass(
-        /qq06-platform-mac/,
-      );
-      expect(geometry.controlsGroup.left).toBeLessThan(60);
-      expect(
-        geometry.controls.map((control) => Math.round(control.width)),
-      ).toEqual([14, 14, 14]);
-      expect(
-        [...geometry.controls]
-          .sort((a, b) => a.left - b.left)
-          .map((control) => control.className),
-      ).toEqual([
-        "qq06-window-control qq06-window-close",
-        "qq06-window-control qq06-window-minimize",
-        "qq06-window-control qq06-window-maximize",
-      ]);
-    } else {
-      await expect(page.locator(".qq06-frame")).not.toHaveClass(
-        /qq06-platform-mac/,
-      );
-      expect(geometry.controlsGroup.left).toBeGreaterThan(1300);
-      expect(
-        geometry.controls.map((control) => Math.round(control.width)),
-      ).toEqual([37, 37, 37]);
-      expect(
-        geometry.controls.map((control) => Math.round(control.height)),
-      ).toEqual([31, 31, 31]);
-    }
-
-    for (const selector of [".qq06-mascot-image", ".qq06-developer-image"]) {
-      const image = page.locator(selector);
-      await expect(image).toHaveAttribute("src", /^data:image\/png;base64,/);
-      await expect
-        .poll(() =>
-          image.evaluate((element: HTMLImageElement) => ({
-            complete: element.complete,
-            naturalHeight: element.naturalHeight,
-            naturalWidth: element.naturalWidth,
-          })),
-        )
-        .toMatchObject({
-          complete: true,
-          naturalHeight: 1254,
-          naturalWidth: 1254,
-        });
-    }
-
-    for (const name of [
-      "切换侧栏",
-      "在编辑器中打开",
-      "更多操作",
-      "复制代码",
-      "停止工具",
-      "允许一次",
-      "拒绝",
-      "添加附件",
-      "添加图片",
-      "添加上下文",
-      "5.6 Sol 高",
-      "停止生成",
-    ]) {
-      await expect(
-        page.getByRole("button", { name, exact: true }),
-      ).toBeVisible();
-    }
-
-    await page.getByRole("button", { name: "允许一次", exact: true }).click();
-    await expect(page.locator("#approval-status")).toHaveText("已允许一次");
-    await page.getByRole("button", { name: "添加附件", exact: true }).click();
-    await expect(page.locator("#attachment-state")).toHaveText(
-      "已添加：验证记录.txt",
-    );
-    await expect(
-      page.getByRole("button", { name: "添加附件", exact: true }),
-    ).toHaveAttribute("aria-pressed", "true");
-    await page.getByRole("button", { name: "5.6 Sol 高", exact: true }).click();
-    await expect(page.getByRole("menu", { name: "模型选择" })).toBeVisible();
-    await expect(
-      page.getByRole("menuitem", { name: "5.6 Terra · 中" }),
-    ).toBeVisible();
+    await mountFormalTheme(page, platform.navigatorPlatform);
+    await expectContractControlInventory(page);
+    await expectCommonThemeContract(page);
+    await expectDesktopGeometry(page, platform);
+    await expectThemeAssets(page);
+    await exerciseEveryNativeSurface(page);
 
     const screenshotPath =
       process.env[platform.screenshotEnvironment] ??
@@ -500,3 +703,122 @@ powershell -File .\install.ps1 verify</code></pre>
     ).toEqual([]);
   });
 }
+
+test("synthetic native surfaces remain usable in a narrow window", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "chromium-desktop",
+    "narrow scenario is driven explicitly from the desktop project",
+  );
+  const failures = collectBrowserFailures(page);
+
+  await mountFormalTheme(page, "Win32", { width: 720, height: 760 });
+  await expectContractControlInventory(page);
+  await expectCommonThemeContract(page);
+  await expect(page.locator(".qq06-left")).toBeHidden();
+  await expect(page.locator(".qq06-right")).toBeHidden();
+
+  const narrowGeometry = await page.evaluate(() => {
+    const native = document
+      .querySelector<HTMLElement>("body > #root")!
+      .getBoundingClientRect();
+    const shell = document.querySelector<HTMLElement>(".native-shell")!;
+    return {
+      documentScrollWidth: document.documentElement.scrollWidth,
+      nativeLeft: native.left,
+      nativeRight: native.right,
+      nativeTop: native.top,
+      shellClientWidth: shell.clientWidth,
+      shellScrollWidth: shell.scrollWidth,
+      viewportWidth: window.innerWidth,
+    };
+  });
+  expect(narrowGeometry.nativeLeft).toBe(8);
+  expect(narrowGeometry.nativeRight).toBe(712);
+  expect(narrowGeometry.nativeTop).toBe(44);
+  expect(narrowGeometry.shellScrollWidth).toBeLessThanOrEqual(
+    narrowGeometry.shellClientWidth + 1,
+  );
+  expect(narrowGeometry.documentScrollWidth).toBeLessThanOrEqual(
+    narrowGeometry.viewportWidth,
+  );
+
+  await exerciseEveryNativeSurface(page, { narrow: true });
+  expect(
+    failures,
+    failures
+      .map((failure) => `${failure.source}: ${failure.message}`)
+      .join("\n"),
+  ).toEqual([]);
+});
+
+test.describe("zoom and high-DPR synthetic contract", () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  test("portals and primary actions survive 125% zoom at DPR 2", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-desktop",
+      "high-DPR scenario runs once from the desktop project",
+    );
+    const failures = collectBrowserFailures(page);
+
+    await mountFormalTheme(page, "Win32", { width: 1280, height: 900 });
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = "1.25";
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.devicePixelRatio))
+      .toBe(2);
+
+    await page.locator("#model-trigger").click();
+    await expectPortalInsideViewport(page, "model-menu");
+    await page.locator("#model-terra").click();
+    await expect(page.locator("#model-trigger")).toHaveText("5.6 Terra · 中");
+
+    await page.locator("#open-settings").click();
+    await expectPortalInsideViewport(page, "settings-modal");
+    await expect(page.locator("#settings-theme")).toBeFocused();
+    await page.locator("#settings-theme").click();
+    await expect(page.locator("body")).toHaveAttribute(
+      "data-native-theme",
+      "dim",
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#settings-modal")).toBeHidden();
+    await expect(page.locator("#open-settings")).toBeFocused();
+
+    const zoomGeometry = await page.evaluate(() => {
+      const root = document
+        .querySelector<HTMLElement>("body > #root")!
+        .getBoundingClientRect();
+      const trigger = document
+        .querySelector<HTMLElement>("#model-trigger")!
+        .getBoundingClientRect();
+      return {
+        rootBottom: root.bottom,
+        rootRight: root.right,
+        triggerHeight: trigger.height,
+        triggerWidth: trigger.width,
+        viewportHeight: window.innerHeight,
+        viewportWidth: window.innerWidth,
+      };
+    });
+    expect(zoomGeometry.rootRight).toBeLessThanOrEqual(
+      zoomGeometry.viewportWidth + 1,
+    );
+    expect(zoomGeometry.rootBottom).toBeLessThanOrEqual(
+      zoomGeometry.viewportHeight + 1,
+    );
+    expect(zoomGeometry.triggerWidth).toBeGreaterThan(30);
+    expect(zoomGeometry.triggerHeight).toBeGreaterThan(24);
+    expect(
+      failures,
+      failures
+        .map((failure) => `${failure.source}: ${failure.message}`)
+        .join("\n"),
+    ).toEqual([]);
+  });
+});

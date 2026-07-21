@@ -5,6 +5,10 @@ import {
   assertLoopbackUrl,
   normalizePort,
 } from "./security.mjs";
+import {
+  createTrustedDocumentPolicy,
+  hasTrustedCodexTitle,
+} from "./document-policy.mjs";
 
 const MAX_DISCOVERY_BYTES = 1024 * 1024;
 
@@ -19,7 +23,7 @@ export async function discoverCodexTarget(options = {}) {
   const candidates = [];
 
   for (const raw of targets) {
-    const target = normalizeTarget(raw, port);
+    const target = normalizeTarget(raw, port, options);
     if (!target) continue;
     if (options.targetId && target.id !== options.targetId) continue;
     candidates.push(target);
@@ -48,7 +52,9 @@ export async function listCodexTargets(options = {}) {
     timeoutMs: positiveTimeout(options.timeoutMs, 3_000),
     signal: options.signal,
   });
-  return targets.map((target) => normalizeTarget(target, port)).filter(Boolean);
+  return targets
+    .map((target) => normalizeTarget(target, port, options))
+    .filter(Boolean);
 }
 
 async function fetchTargetList({ port, timeoutMs, signal }) {
@@ -173,7 +179,7 @@ function getJson(url, { timeoutMs, signal }) {
   });
 }
 
-function normalizeTarget(raw, expectedPort) {
+function normalizeTarget(raw, expectedPort, options = {}) {
   if (!raw || typeof raw !== "object") return null;
   if (!["page", "webview"].includes(raw.type)) return null;
   if (typeof raw.id !== "string" || raw.id.length === 0) return null;
@@ -183,11 +189,16 @@ function normalizeTarget(raw, expectedPort) {
     /^(devtools|chrome-extension):/i.test(raw.url)
   )
     return null;
-  if (
-    !/\b(codex|chatgpt)\b/i.test(typeof raw.title === "string" ? raw.title : "")
-  )
-    return null;
-  if (!hasSafeCodexDocumentUrl(raw.url)) return null;
+  if (!options.cleanupOnly) {
+    if (!hasTrustedCodexTitle(raw.title)) return null;
+    if (
+      !createTrustedDocumentPolicy(raw.url, {
+        trustedFileRoot: options.trustedFileRoot,
+      })
+    ) {
+      return null;
+    }
+  }
 
   const webSocketUrl = assertLoopbackUrl(raw.webSocketDebuggerUrl, ["ws:"]);
   if (normalizePort(webSocketUrl.port || 80) !== expectedPort) {
@@ -207,21 +218,6 @@ function normalizeTarget(raw, expectedPort) {
     url: typeof raw.url === "string" ? raw.url : "",
     webSocketDebuggerUrl: webSocketUrl.href,
   });
-}
-
-function hasSafeCodexDocumentUrl(value) {
-  if (typeof value !== "string") return false;
-  let parsed;
-  try {
-    parsed = new URL(value);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol === "app:") return true;
-  if (parsed.protocol !== "file:") return false;
-  return /(app\.asar|webview|codex|chatgpt)/i.test(
-    `${parsed.hostname}${parsed.pathname}`,
-  );
 }
 
 function rankTarget(target) {

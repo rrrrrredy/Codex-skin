@@ -5,16 +5,32 @@ $script:ProductName = 'CodexQQSkin'
 $script:PurgePhrase = 'PURGE-CODEX-QQ-SKIN'
 $script:OfficialPackageName = 'OpenAI.Codex'
 $script:OfficialPackageFamilyName = 'OpenAI.Codex_2p2nqsd0c76g0'
+$script:CertifiedPackageVersions = @('26.715.4045.0')
 $script:RootMarkerName = '.codex-qq-skin-root'
 $script:EngineMarkerName = '.codex-qq-skin-engine'
 $script:RootMarkerContent = "CodexQQSkin managed state root v1`n"
 $script:EngineMarkerContent = "CodexQQSkin managed engine root v1`n"
-$script:ExcludedTopLevelNames = @(
-    '.git', 'node_modules', '.venv', '.pdfdeps', 'dist', 'coverage',
-    'playwright-report', 'test-results', 'tmp', '.codex-skin-state'
+$script:ManagedRuntimeFiles = @(
+    'install.ps1',
+    'windows\codex-skin.ps1',
+    'windows\CodexSkin.psm1',
+    'core\cdp-client.mjs',
+    'core\cli.mjs',
+    'core\discovery.mjs',
+    'core\document-policy.mjs',
+    'core\errors.mjs',
+    'core\injection.mjs',
+    'core\security.mjs',
+    'core\session.mjs',
+    'core\surface.mjs',
+    'core\theme-loader.mjs',
+    'core\websocket.mjs',
+    'themes\qq-2006\theme.json',
+    'themes\qq-2006\skin.css',
+    'themes\qq-2006\renderer.js',
+    'themes\qq-2006\assets\codex-blue.png',
+    'themes\qq-2006\assets\developer-avatar.png'
 )
-$script:ExcludedFileNames = @('.DS_Store')
-$script:ExcludedFileExtensions = @('.log', '.tsbuildinfo')
 
 function Get-UtcTimestamp {
     [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -23,6 +39,67 @@ function Get-UtcTimestamp {
 function Get-FullPath {
     param([Parameter(Mandatory)][string]$Path)
     [System.IO.Path]::GetFullPath($Path)
+}
+
+function Get-PlatformTestScratchRoot {
+    if ([string]$env:CODEX_SKIN_PLATFORM_TEST -ne '1') { return $null }
+    $rawRoot = [string]$env:CODEX_SKIN_PLATFORM_TEST_ROOT
+    if (-not $rawRoot -or -not [System.IO.Path]::IsPathRooted($rawRoot)) {
+        throw 'CODEX_SKIN_PLATFORM_TEST_ROOT must be an explicit absolute scratch root when fixture mode is enabled.'
+    }
+    $root = Get-FullPath $rawRoot
+    if ($rawRoot.TrimEnd('\', '/') -ine $root.TrimEnd('\', '/')) {
+        throw 'CODEX_SKIN_PLATFORM_TEST_ROOT must already be a normalized absolute path.'
+    }
+    if ((Split-Path -Leaf $root) -cnotmatch '^codex-skin-platform-[0-9a-f]{32}$') {
+        throw 'CODEX_SKIN_PLATFORM_TEST_ROOT must be a unique codex-skin-platform-<guid> scratch directory.'
+    }
+    if (-not $env:TEMP -or -not [System.IO.Path]::IsPathRooted([string]$env:TEMP)) {
+        throw 'Fixture mode requires an absolute current TEMP directory.'
+    }
+    $tempRoot = Get-FullPath ([string]$env:TEMP)
+    $expectedParent = Get-FullPath (Split-Path -Parent $root)
+    if ($expectedParent -ine $tempRoot) {
+        throw "CODEX_SKIN_PLATFORM_TEST_ROOT must be a direct child of the current TEMP directory: $tempRoot"
+    }
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) {
+        throw "CODEX_SKIN_PLATFORM_TEST_ROOT does not exist: $root"
+    }
+    Assert-NoReparseAncestors -Path $tempRoot
+    Assert-NoReparseAncestors -Path $root
+    Assert-NoReparsePoints -Path $root
+    return $root
+}
+
+function Assert-PlatformTestPath {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$ScratchRoot,
+        [Parameter(Mandatory)][string]$Description
+    )
+    $full = Get-FullPath $Path
+    $root = Get-FullPath $ScratchRoot
+    $prefix = $root.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Fixture $Description must stay inside CODEX_SKIN_PLATFORM_TEST_ROOT: $full"
+    }
+    Assert-NoReparseAncestors -Path $full
+    return $full
+}
+
+function Assert-PlatformTestLayout {
+    param(
+        [Parameter(Mandatory)]$Layout,
+        [Parameter(Mandatory)][string]$ScratchRoot
+    )
+    foreach ($entry in @(
+            @{ path = $Layout.Root; description = 'install root' },
+            @{ path = $Layout.EngineRoot; description = 'engine root' },
+            @{ path = $Layout.InstallStatePath; description = 'state path' },
+            @{ path = $Layout.SessionStatePath; description = 'session path' }
+        )) {
+        Assert-PlatformTestPath -Path $entry.path -ScratchRoot $ScratchRoot -Description $entry.description | Out-Null
+    }
 }
 
 function Get-RelativePathCompat {
@@ -70,20 +147,6 @@ function Get-CodexSkinLayout {
     }
 }
 
-function Test-IsManagedSourceFile {
-    param(
-        [Parameter(Mandatory)][string]$SourceRoot,
-        [Parameter(Mandatory)][System.IO.FileInfo]$File
-    )
-    $relative = (Get-RelativePathCompat -BasePath $SourceRoot -TargetPath $File.FullName).Replace('\', '/')
-    $segments = $relative.Split('/')
-    if ($segments.Count -gt 0 -and $script:ExcludedTopLevelNames -contains $segments[0]) { return $false }
-    if ($script:ExcludedFileNames -contains $File.Name) { return $false }
-    if ($script:ExcludedFileExtensions -contains $File.Extension) { return $false }
-    if ($relative -match '(^|/)\.staging-[^/]+(/|$)') { return $false }
-    return $true
-}
-
 function Get-ManagedSourceFiles {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$SourceRoot)
@@ -92,24 +155,25 @@ function Get-ManagedSourceFiles {
     if (-not (Test-Path -LiteralPath $root -PathType Container)) {
         throw "Source root does not exist: $root"
     }
-    $files = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
-    $directories = [System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new()
-    $directories.Push((Get-Item -LiteralPath $root -Force))
-    while ($directories.Count -gt 0) {
-        $directory = $directories.Pop()
-        foreach ($child in @(Get-ChildItem -LiteralPath $directory.FullName -Force)) {
-            $isReparsePoint = (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
-            if ($child.PSIsContainer) {
-                if ($directory.FullName -ieq $root -and $script:ExcludedTopLevelNames -contains $child.Name) { continue }
-                if ($isReparsePoint) { throw "Managed source directories must not be reparse points: $($child.FullName)" }
-                $directories.Push([System.IO.DirectoryInfo]$child)
-                continue
-            }
-            if ($isReparsePoint) { throw "Managed source files must not be reparse points: $($child.FullName)" }
-            if (Test-IsManagedSourceFile -SourceRoot $root -File ([System.IO.FileInfo]$child)) { $files.Add([System.IO.FileInfo]$child) }
+    $rootPrefix = $root.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $relativePaths = [string[]]@($script:ManagedRuntimeFiles)
+    [Array]::Sort($relativePaths, [StringComparer]::Ordinal)
+    $files = foreach ($relative in $relativePaths) {
+        $path = Get-FullPath (Join-Path $root $relative)
+        if (-not $path.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Managed runtime path escaped the source root: $relative"
         }
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "Required managed source file is missing: $relative"
+        }
+        Assert-NoReparseAncestors -Path $path
+        $item = Get-Item -LiteralPath $path -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Managed source files must not be reparse points: $path"
+        }
+        [System.IO.FileInfo]$item
     }
-    @($files | Sort-Object { (Get-RelativePathCompat -BasePath $root -TargetPath $_.FullName).Replace('\', '/') })
+    @($files)
 }
 
 function Get-Sha256ForText {
@@ -499,27 +563,7 @@ function Read-JsonFile {
 
 function Assert-ExpectedSourceLayout {
     param([Parameter(Mandatory)][string]$SourceRoot)
-    foreach ($relative in @(
-        'install.ps1',
-        'windows\codex-skin.ps1',
-        'windows\CodexSkin.psm1',
-        'core\cdp-client.mjs',
-        'core\cli.mjs',
-        'core\discovery.mjs',
-        'core\errors.mjs',
-        'core\index.mjs',
-        'core\injection.mjs',
-        'core\security.mjs',
-        'core\session.mjs',
-        'core\surface.mjs',
-        'core\theme-loader.mjs',
-        'core\websocket.mjs',
-        'themes\qq-2006\theme.json',
-        'themes\qq-2006\skin.css',
-        'themes\qq-2006\renderer.js',
-        'themes\qq-2006\assets\codex-blue.png',
-        'themes\qq-2006\assets\developer-avatar.png'
-    )) {
+    foreach ($relative in $script:ManagedRuntimeFiles) {
         $path = Join-Path $SourceRoot $relative
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             throw "Required managed source file is missing: $relative"
@@ -646,6 +690,25 @@ function Get-ManifestApplicationNodes {
     @($Manifest.Package.Applications.Application)
 }
 
+function Test-AppxPackageVersion {
+    param([Parameter(Mandatory)][string]$Version)
+    if ($Version -cnotmatch '^\d+\.\d+\.\d+\.\d+$') { return $false }
+    foreach ($component in $Version.Split('.')) {
+        $value = 0
+        if (-not [UInt16]::TryParse($component, [ref]$value)) { return $false }
+    }
+    return $true
+}
+
+function Get-PackageVersionWarning {
+    param(
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][bool]$Certified
+    )
+    if ($Certified) { return $null }
+    return "Official Codex package version '$Version' has not been certified with this skin release. Runtime Codex DOM fingerprinting will decide compatibility, and injection remains fail-closed."
+}
+
 function Resolve-CodexManifestInfo {
     [CmdletBinding()]
     param(
@@ -660,7 +723,12 @@ function Resolve-CodexManifestInfo {
     $installFull = Get-FullPath $InstallLocation
     [xml]$manifest = Get-Content -LiteralPath $manifestFull -Raw -Encoding UTF8
     $identityName = [string]$manifest.Package.Identity.Name
+    $packageVersion = [string]$manifest.Package.Identity.Version
     if (-not $identityName) { throw "Appx manifest has no package identity: $manifestFull" }
+    if (-not (Test-AppxPackageVersion -Version $packageVersion)) {
+        throw "Appx manifest has an invalid or missing package version: '$packageVersion'."
+    }
+    $versionCertified = $script:CertifiedPackageVersions -ccontains $packageVersion
     $apps = @(Get-ManifestApplicationNodes -Manifest $manifest)
     if ($apps.Count -eq 0) { throw "Appx manifest has no application entry: $manifestFull" }
     $app = @($apps | Where-Object { ([string]$_.Executable) -match '(?i)(^|\\|/)Codex\.exe$' } | Select-Object -First 1)
@@ -680,6 +748,10 @@ function Resolve-CodexManifestInfo {
 
     [pscustomobject]@{
         package_name        = $identityName
+        package_version     = $packageVersion
+        version_certified   = $versionCertified
+        certified_versions  = @($script:CertifiedPackageVersions)
+        warning             = Get-PackageVersionWarning -Version $packageVersion -Certified $versionCertified
         package_family_name = $PackageFamilyName
         application_id     = $applicationId
         aumid              = "$PackageFamilyName!$applicationId"
@@ -698,9 +770,23 @@ function Resolve-CodexPackageInfo {
     )
 
     if ($AppxManifestPath) {
-        if (-not $AllowFixture) { throw '-AppxManifestPath is accepted only for an explicit dry-run fixture.' }
+        if (-not $AllowFixture) { throw '-AppxManifestPath is accepted only inside isolated platform fixture mode.' }
+        $testRoot = Get-PlatformTestScratchRoot
+        if (-not $testRoot) { throw '-AppxManifestPath requires CODEX_SKIN_PLATFORM_TEST=1 and a guarded scratch root.' }
         if (-not $PackageFamilyName) { throw '-PackageFamilyName is required with -AppxManifestPath.' }
-        return Resolve-CodexManifestInfo -ManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName
+        if ($PackageFamilyName -cne 'OpenAI.Codex_fixture') {
+            throw "Fixture package family must be exactly 'OpenAI.Codex_fixture'; real package families are forbidden in test mode."
+        }
+        $fixtureManifest = Assert-PlatformTestPath -Path $AppxManifestPath -ScratchRoot $testRoot -Description 'Appx manifest'
+        $fixture = Resolve-CodexManifestInfo -ManifestPath $fixtureManifest -PackageFamilyName $PackageFamilyName
+        Assert-PlatformTestPath -Path $fixture.install_location -ScratchRoot $testRoot -Description 'app root' | Out-Null
+        Assert-PlatformTestPath -Path $fixture.executable -ScratchRoot $testRoot -Description 'app executable' | Out-Null
+        if ($fixture.package_name -ine $script:OfficialPackageName) {
+            throw "Unexpected Appx package identity '$($fixture.package_name)' (expected $script:OfficialPackageName)."
+        }
+        $fixture | Add-Member -MemberType NoteProperty -Name signature_kind -Value 'Fixture' -Force
+        $fixture | Add-Member -MemberType NoteProperty -Name package_status -Value 'Fixture' -Force
+        return $fixture
     }
 
     $getAppx = Get-Command Get-AppxPackage -ErrorAction SilentlyContinue
@@ -709,27 +795,66 @@ function Resolve-CodexPackageInfo {
         $_.InstallLocation -and $_.PackageFamilyName -ieq $script:OfficialPackageFamilyName
     })
     $matches = [System.Collections.Generic.List[object]]::new()
+    $rejections = [System.Collections.Generic.List[string]]::new()
     foreach ($package in $candidates) {
-        if ([string]$package.SignatureKind -ne 'Store' -or [string]$package.Status -ne 'Ok') { continue }
+        if ([string]$package.SignatureKind -ne 'Store' -or [string]$package.Status -ne 'Ok') {
+            $rejections.Add("$($package.PackageFullName): SignatureKind=$($package.SignatureKind), Status=$($package.Status)")
+            continue
+        }
         $manifestPath = Join-Path $package.InstallLocation 'AppxManifest.xml'
-        if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { continue }
+        if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            $rejections.Add("$($package.PackageFullName): AppxManifest.xml is missing")
+            continue
+        }
         try {
             $info = Resolve-CodexManifestInfo -ManifestPath $manifestPath -PackageFamilyName $package.PackageFamilyName -InstallLocation $package.InstallLocation
+            $reportedVersion = [string]$package.Version
+            if ($reportedVersion -and $reportedVersion -cne $info.package_version) {
+                throw "Package manager version '$reportedVersion' does not match manifest version '$($info.package_version)'."
+            }
             if ($info.package_name -ieq $script:OfficialPackageName -and $info.package_family_name -ieq $script:OfficialPackageFamilyName) {
                 $info | Add-Member -MemberType NoteProperty -Name signature_kind -Value ([string]$package.SignatureKind) -Force
                 $info | Add-Member -MemberType NoteProperty -Name package_status -Value ([string]$package.Status) -Force
                 $matches.Add($info)
             }
+            else {
+                $rejections.Add("$($package.PackageFullName): package identity did not match the official Codex identity contract")
+            }
         }
-        catch { continue }
+        catch { $rejections.Add("$($package.PackageFullName): $($_.Exception.Message)") }
     }
-    if ($matches.Count -eq 0) { throw "The official $script:OfficialPackageFamilyName Appx/MSIX package was not visible. If this command is running inside an app sandbox, approve an unsandboxed doctor/start retry." }
+    if ($matches.Count -eq 0) {
+        $detail = if ($rejections.Count -gt 0) { " Rejected candidates: $($rejections -join '; ')" } else { '' }
+        throw "The official $script:OfficialPackageFamilyName Appx/MSIX package was not visible. If this command is running inside an app sandbox, approve an unsandboxed doctor/start retry.$detail"
+    }
     if ($matches.Count -gt 1) {
         $exact = @($matches | Where-Object { $_.package_name -match '(?i)(^|\.)Codex$' })
         if ($exact.Count -eq 1) { return $exact[0] }
         throw "Multiple Codex-like Appx packages were found; refusing to guess: $((@($matches.package_name) -join ', '))"
     }
     return $matches[0]
+}
+
+function New-CodexIdentityReceipt {
+    param(
+        [Parameter(Mandatory)]$Package,
+        [string]$VerifiedAt = (Get-UtcTimestamp)
+    )
+    [pscustomobject][ordered]@{
+        package_name        = $Package.package_name
+        package_family_name = $Package.package_family_name
+        signature_kind      = $Package.signature_kind
+        package_status      = $Package.package_status
+        application_id      = $Package.application_id
+        aumid               = $Package.aumid
+        executable          = $Package.executable
+        install_location    = $Package.install_location
+        manifest_path       = $Package.manifest_path
+        package_version     = $Package.package_version
+        version_certified   = [bool]$Package.version_certified
+        warning             = $Package.warning
+        verified_at         = $VerifiedAt
+    }
 }
 
 function Add-ActivationManagerType {
@@ -778,7 +903,10 @@ function Test-CdpLoopbackBinding {
     )
     $command = Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue
     if (-not $command) {
-        return [pscustomobject]@{ confirmed = $false; addresses = @(); processes = @(); error = 'Get-NetTCPConnection is unavailable.' }
+        return [pscustomobject]@{
+            confirmed = $false; inspection_succeeded = $false; listener_present = $false; listener_absent = $false
+            addresses = @(); processes = @(); error = 'Get-NetTCPConnection is unavailable.'
+        }
     }
     try {
         $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction Stop)
@@ -786,7 +914,10 @@ function Test-CdpLoopbackBinding {
         $unsafe = @($addresses | Where-Object { $_ -cne '127.0.0.1' })
         $processErrors = [System.Collections.Generic.List[string]]::new()
         $processes = [System.Collections.Generic.List[object]]::new()
-        if ($ExpectedExecutable) {
+        if (-not $ExpectedExecutable) {
+            $processErrors.Add('Expected Codex executable is unavailable; listener ownership cannot be verified.')
+        }
+        else {
             $expectedPath = Get-FullPath $ExpectedExecutable
             foreach ($ownerPid in @($listeners | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique)) {
                 try {
@@ -800,14 +931,38 @@ function Test-CdpLoopbackBinding {
         }
         [pscustomobject]@{
             confirmed = ($listeners.Count -gt 0 -and $unsafe.Count -eq 0 -and $processErrors.Count -eq 0)
+            inspection_succeeded = $true
+            listener_present = ($listeners.Count -gt 0)
+            listener_absent = ($listeners.Count -eq 0)
             addresses = $addresses
             processes = @($processes)
             error = if ($listeners.Count -eq 0) { 'No TCP listener was visible for the CDP port.' } elseif ($unsafe.Count -gt 0) { "CDP listener is not loopback-only: $($unsafe -join ', ')" } elseif ($processErrors.Count -gt 0) { $processErrors -join ' ' } else { $null }
         }
     }
     catch {
-        [pscustomobject]@{ confirmed = $false; addresses = @(); processes = @(); error = "Cannot inspect the CDP listener binding: $($_.Exception.Message)" }
+        [pscustomobject]@{
+            confirmed = $false; inspection_succeeded = $false; listener_present = $false; listener_absent = $false
+            addresses = @(); processes = @(); error = "Cannot inspect the CDP listener binding: $($_.Exception.Message)"
+        }
     }
+}
+
+function Test-CdpConnectionRefused {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][System.Exception]$Exception)
+    $current = $Exception
+    for ($depth = 0; $current -and $depth -lt 12; $depth++) {
+        if ($current -is [System.Net.Sockets.SocketException] -and
+            $current.SocketErrorCode -eq [System.Net.Sockets.SocketError]::ConnectionRefused) {
+            return $true
+        }
+        if ($current -is [System.Net.WebException] -and
+            $current.Status -eq [System.Net.WebExceptionStatus]::ConnectFailure) {
+            return $true
+        }
+        $current = $current.InnerException
+    }
+    return $false
 }
 
 function Test-CdpEndpoint {
@@ -816,19 +971,45 @@ function Test-CdpEndpoint {
         [Parameter(Mandatory)][ValidateRange(1024, 65535)][int]$Port,
         [string]$ExpectedExecutable
     )
+    $binding = Test-CdpLoopbackBinding -Port $Port -ExpectedExecutable $ExpectedExecutable
     try {
-        $response = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/version" -Method Get -TimeoutSec 1
-        $webSocket = [string]$response.webSocketDebuggerUrl
+        $httpResponse = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/json/version" -Method Get -TimeoutSec 1 -UseBasicParsing
+        $response = $null
+        $metadataError = $null
+        $contentProperty = if ($httpResponse) { $httpResponse.PSObject.Properties['Content'] } else { $null }
+        if ($contentProperty) {
+            try { $response = ([string]$contentProperty.Value) | ConvertFrom-Json -ErrorAction Stop }
+            catch { $metadataError = "CDP metadata parsing failed: $($_.Exception.Message)" }
+        }
+        else { $metadataError = 'CDP HTTP response did not contain a metadata body.' }
+        $webSocketProperty = if ($response) { $response.PSObject.Properties['webSocketDebuggerUrl'] } else { $null }
+        $browserProperty = if ($response) { $response.PSObject.Properties['Browser'] } else { $null }
+        $webSocket = if ($webSocketProperty) { [string]$webSocketProperty.Value } else { $null }
         $validSocket = $webSocket -match ('^ws://127\.0\.0\.1:{0}/' -f $Port)
-        $binding = if ($validSocket) { Test-CdpLoopbackBinding -Port $Port -ExpectedExecutable $ExpectedExecutable } else { [pscustomobject]@{ confirmed = $false; addresses = @(); processes = @(); error = 'Unexpected WebSocket debugger URL.' } }
+        if (-not $validSocket -and -not $metadataError) { $metadataError = 'Unexpected or missing WebSocket debugger URL.' }
+        $errors = @($binding.error, $metadataError) | Where-Object { $_ }
         [pscustomobject]@{
-            ready = [bool]($validSocket -and $binding.confirmed); endpoint_responding = [bool]$validSocket
-            websocket_url = $webSocket; browser = [string]$response.Browser
-            listener_addresses = @($binding.addresses); listener_processes = @($binding.processes); binding_error = $binding.error
+            ready = [bool]($validSocket -and $binding.confirmed); trusted = [bool]($validSocket -and $binding.confirmed)
+            endpoint_responding = $true; http_responding = $true; metadata_valid = [bool]$validSocket
+            listener_present = $true; listener_absent = $false; listener_inspection_succeeded = [bool]$binding.inspection_succeeded
+            websocket_url = $webSocket; browser = if ($browserProperty) { [string]$browserProperty.Value } else { $null }
+            listener_addresses = @($binding.addresses); listener_processes = @($binding.processes); binding_error = $errors -join ' '
         }
     }
     catch {
-        [pscustomobject]@{ ready = $false; endpoint_responding = $false; websocket_url = $null; browser = $null; listener_addresses = @(); listener_processes = @(); binding_error = $null }
+        $errorResponseProperty = $_.Exception.PSObject.Properties['Response']
+        $receivedHttpResponse = [bool]($errorResponseProperty -and $null -ne $errorResponseProperty.Value)
+        $connectionRefused = Test-CdpConnectionRefused -Exception $_.Exception
+        $listenerPresent = [bool]($binding.listener_present -or $receivedHttpResponse)
+        $listenerAbsent = [bool]($connectionRefused -and -not $binding.listener_present)
+        $errors = @($binding.error, "CDP HTTP probe failed: $($_.Exception.Message)") | Where-Object { $_ }
+        [pscustomobject]@{
+            ready = $false; trusted = $false; endpoint_responding = $receivedHttpResponse; http_responding = $receivedHttpResponse; metadata_valid = $false
+            listener_present = $listenerPresent; listener_absent = $listenerAbsent
+            listener_inspection_succeeded = [bool]$binding.inspection_succeeded
+            websocket_url = $null; browser = $null; listener_addresses = @($binding.addresses); listener_processes = @($binding.processes)
+            binding_error = $errors -join ' '
+        }
     }
 }
 
@@ -847,8 +1028,39 @@ function Wait-CdpEndpoint {
     throw "Codex did not expose a loopback CDP endpoint on 127.0.0.1:$Port within $TimeoutSeconds seconds. Close an already-running Codex instance and retry."
 }
 
-function Invoke-CoreCli {
-    [CmdletBinding()]
+function Resolve-CodexTrustedFileRoot {
+    param([Parameter(Mandatory)]$Package)
+    $installRoot = Get-FullPath ([string]$Package.install_location)
+    $executable = Get-FullPath ([string]$Package.executable)
+    $installPrefix = $installRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if (-not (Test-Path -LiteralPath $executable -PathType Leaf) -or
+        -not $executable.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Verified Codex executable is missing or outside the package install location.'
+    }
+    $candidatePaths = @(
+        (Join-Path (Split-Path -Parent $executable) 'resources\app.asar'),
+        (Join-Path $installRoot 'app\resources\app.asar')
+    ) | ForEach-Object { Get-FullPath $_ } | Select-Object -Unique
+    $matches = [System.Collections.Generic.List[string]]::new()
+    foreach ($candidate in $candidatePaths) {
+        if (-not $candidate.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+            (Split-Path -Leaf $candidate) -cne 'app.asar') {
+            throw "Trusted file candidate escaped the verified Codex package: $candidate"
+        }
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            Assert-NoReparseAncestors -Path $candidate
+            Assert-NoReparsePoints -Path $candidate
+            $matches.Add($candidate)
+        }
+    }
+    if ($matches.Count -gt 1) {
+        throw "Multiple canonical Codex app.asar files were found; refusing to guess: $($matches -join ', ')"
+    }
+    if ($matches.Count -eq 1) { return $matches[0] }
+    return $null
+}
+
+function Get-CoreCliInvocationPlan {
     param(
         [Parameter(Mandatory)][ValidateSet('apply', 'remove', 'status', 'discover')][string]$Action,
         [Parameter(Mandatory)]$Package,
@@ -860,9 +1072,24 @@ function Invoke-CoreCli {
     $theme = Join-Path $ReleasePath 'themes\qq-2006'
     if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) { throw "Core CLI is missing: $cli" }
     if (-not (Test-Path -LiteralPath $theme -PathType Container)) { throw "Theme is missing: $theme" }
-
+    $trustedFileRoot = Resolve-CodexTrustedFileRoot -Package $Package
     $arguments = @($cli, $Action, '--port', [string]$Port, '--state', $SessionStatePath, '--pretty')
+    if ($trustedFileRoot) { $arguments += @('--trusted-file-root', $trustedFileRoot) }
     if ($Action -eq 'apply') { $arguments += @('--theme', $theme) }
+    [pscustomobject]@{ arguments = @($arguments); trusted_file_root = $trustedFileRoot }
+}
+
+function Invoke-CoreCli {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('apply', 'remove', 'status', 'discover')][string]$Action,
+        [Parameter(Mandatory)]$Package,
+        [Parameter(Mandatory)][string]$ReleasePath,
+        [Parameter(Mandatory)][string]$SessionStatePath,
+        [Parameter(Mandatory)][int]$Port
+    )
+    $plan = Get-CoreCliInvocationPlan -Action $Action -Package $Package -ReleasePath $ReleasePath -SessionStatePath $SessionStatePath -Port $Port
+    $arguments = @($plan.arguments)
     $previous = $env:ELECTRON_RUN_AS_NODE
     try {
         $env:ELECTRON_RUN_AS_NODE = '1'
@@ -925,7 +1152,6 @@ function Invoke-InstallCommand {
         [Parameter(Mandatory)]$Layout,
         [Parameter(Mandatory)][string]$SourceRoot,
         [switch]$DryRun,
-        [switch]$Launch,
         [int]$Port,
         [string]$AppxManifestPath,
         [string]$PackageFamilyName
@@ -946,27 +1172,26 @@ function Invoke-InstallCommand {
     $releasePath = Join-Path $Layout.ReleasesRoot $digest.tree_sha256
     $previous = Get-InstallState -Layout $Layout
     $previousEnabled = [bool]($previous -and $previous.PSObject.Properties['enabled'] -and $previous.enabled)
-    if ($previousEnabled -and -not $Launch -and $previous.release_path -and
+    if ($previousEnabled -and $previous.release_path -and
         (Get-FullPath ([string]$previous.release_path)) -ine (Get-FullPath $releasePath)) {
-        throw 'The active skin must be restored before installing a different release without -Launch.'
+        throw 'The active skin must be restored before installing a different release.'
     }
+    $app = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:([bool]$AppxManifestPath)
     if ($DryRun) {
-        $app = $null
-        $appError = $null
-        try {
-            $app = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:$true
-        }
-        catch { $appError = $_.Exception.Message }
         return [pscustomobject][ordered]@{
             schema_version = 1; ok = $true; command = 'install'; dry_run = $true; launched = $false
             install_root = $Layout.Root; release_path = $releasePath; tree_sha256 = $digest.tree_sha256; file_count = $digest.files.Count
-            launcher = $Layout.LauncherCommand; shortcut = $Layout.ShortcutPath; app_verified = [bool]$app
-            aumid = if ($app) { $app.aumid } else { $null }; app_error = $appError
+            launcher = $Layout.LauncherCommand; shortcut = $Layout.ShortcutPath; app_verified = $true
+            aumid = $app.aumid; package_version = $app.package_version; version_certified = [bool]$app.version_certified
+            certified_versions = @($app.certified_versions); warning = $app.warning
+            signature_kind = $app.signature_kind; package_status = $app.package_status
         }
     }
 
     Initialize-ManagedOwnership -Layout $Layout
     $releasePath = New-ManagedRelease -SourceRoot $source -Digest $digest -Layout $Layout
+    $installVerifiedAt = Get-UtcTimestamp
+    $installIdentityReceipt = New-CodexIdentityReceipt -Package $app -VerifiedAt $installVerifiedAt
     $state = [ordered]@{
         schema_version = 1
         product        = $script:ProductName
@@ -977,29 +1202,31 @@ function Invoke-InstallCommand {
         release_path   = $releasePath
         tree_sha256    = $digest.tree_sha256
         file_count     = $digest.files.Count
-        port           = if ($previousEnabled -and -not $Launch -and $previous.PSObject.Properties['port']) { [int]$previous.port } else { $Port }
+        port           = if ($previousEnabled -and $previous.PSObject.Properties['port']) { [int]$previous.port } else { $Port }
         last_started_at  = if ($previous -and $previous.PSObject.Properties['last_started_at']) { $previous.last_started_at } else { $null }
         last_restored_at = if ($previous -and $previous.PSObject.Properties['last_restored_at']) { $previous.last_restored_at } else { $null }
         uninstalled_at   = $null
-        aumid             = if ($previous -and $previous.PSObject.Properties['aumid']) { $previous.aumid } else { $null }
+        aumid             = $app.aumid
+        package_name      = $app.package_name
+        package_family_name = $app.package_family_name
+        package_version   = $app.package_version
+        version_certified = [bool]$app.version_certified
+        version_warning   = $app.warning
+        signature_kind    = $app.signature_kind
+        package_status    = $app.package_status
+        app_verified_at   = $installVerifiedAt
+        app_identity_receipt = $installIdentityReceipt
         launcher_path     = $Layout.LauncherCommand
         shortcut_path     = $Layout.ShortcutPath
     }
     Install-WindowsLaunchers -Layout $Layout
     Write-JsonAtomic -Path $Layout.InstallStatePath -Value $state
 
-    if ($Launch) {
-        $start = Invoke-StartCommand -Layout $Layout -Port $Port -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName
-        return [pscustomobject][ordered]@{
-            schema_version = 1; ok = $true; command = 'install'; dry_run = $false; launched = $true
-            install_root = $Layout.Root; release_path = $releasePath; tree_sha256 = $digest.tree_sha256; file_count = $digest.files.Count; start = $start
-            launcher = $Layout.LauncherCommand; shortcut = $Layout.ShortcutPath
-        }
-    }
     [pscustomobject][ordered]@{
         schema_version = 1; ok = $true; command = 'install'; dry_run = $false; launched = $false
         install_root = $Layout.Root; release_path = $releasePath; tree_sha256 = $digest.tree_sha256; file_count = $digest.files.Count
-        launcher = $Layout.LauncherCommand; shortcut = $Layout.ShortcutPath
+        launcher = $Layout.LauncherCommand; shortcut = $Layout.ShortcutPath; aumid = $app.aumid; package_version = $app.package_version
+        version_certified = [bool]$app.version_certified; warning = $app.warning
     }
 }
 
@@ -1014,17 +1241,18 @@ function Invoke-StartCommand {
     $installed = Assert-InstalledState -Layout $Layout
     $verification = Test-ManagedRelease -ReleasePath $installed.release_path -ExpectedTreeSha256 ([string]$installed.state.tree_sha256)
     if (-not $verification.ok) { throw "Managed release failed verification: $($verification.errors -join '; ')" }
-    $package = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:$DryRun
+    $package = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:([bool]$AppxManifestPath)
     $probe = Test-CdpEndpoint -Port $Port -ExpectedExecutable $package.executable
     if ($DryRun) {
         return [pscustomobject][ordered]@{
             schema_version = 1; ok = $true; command = 'start'; dry_run = $true; port = $Port
-            bind_address = '127.0.0.1'; aumid = $package.aumid; executable = $package.executable
-            release_path = $installed.release_path; would_activate = (-not $probe.endpoint_responding); would_apply = [bool]$probe.ready
-            blocked_by_listener = [bool]($probe.endpoint_responding -and -not $probe.ready); binding_error = $probe.binding_error
+            bind_address = '127.0.0.1'; aumid = $package.aumid; package_version = $package.package_version; executable = $package.executable
+            version_certified = [bool]$package.version_certified; warning = $package.warning
+            release_path = $installed.release_path; would_activate = [bool]$probe.listener_absent; would_apply = [bool]$probe.ready
+            blocked_by_listener = [bool](-not $probe.ready -and -not $probe.listener_absent); binding_error = $probe.binding_error
         }
     }
-    if ($probe.endpoint_responding -and -not $probe.ready) {
+    if (-not $probe.ready -and -not $probe.listener_absent) {
         throw "Refusing to reuse an unverified CDP listener on port ${Port}: $($probe.binding_error)"
     }
     $processId = $null
@@ -1034,14 +1262,31 @@ function Invoke-StartCommand {
     }
     $engine = Invoke-CoreCli -Action apply -Package $package -ReleasePath $installed.release_path -SessionStatePath $Layout.SessionStatePath -Port $Port
     $state = $installed.state
+    $liveVerifiedAt = Get-UtcTimestamp
+    $liveIdentityReceipt = New-CodexIdentityReceipt -Package $package -VerifiedAt $liveVerifiedAt
     $state | Add-Member -MemberType NoteProperty -Name enabled -Value $true -Force
     $state | Add-Member -MemberType NoteProperty -Name port -Value $Port -Force
-    $state | Add-Member -MemberType NoteProperty -Name last_started_at -Value (Get-UtcTimestamp) -Force
+    $state | Add-Member -MemberType NoteProperty -Name last_started_at -Value $liveVerifiedAt -Force
+    $state | Add-Member -MemberType NoteProperty -Name package_name -Value $package.package_name -Force
+    $state | Add-Member -MemberType NoteProperty -Name package_family_name -Value $package.package_family_name -Force
+    $state | Add-Member -MemberType NoteProperty -Name signature_kind -Value $package.signature_kind -Force
+    $state | Add-Member -MemberType NoteProperty -Name package_status -Value $package.package_status -Force
+    $state | Add-Member -MemberType NoteProperty -Name application_id -Value $package.application_id -Force
     $state | Add-Member -MemberType NoteProperty -Name aumid -Value $package.aumid -Force
+    $state | Add-Member -MemberType NoteProperty -Name executable -Value $package.executable -Force
+    $state | Add-Member -MemberType NoteProperty -Name install_location -Value $package.install_location -Force
+    $state | Add-Member -MemberType NoteProperty -Name manifest_path -Value $package.manifest_path -Force
+    $state | Add-Member -MemberType NoteProperty -Name package_version -Value $package.package_version -Force
+    $state | Add-Member -MemberType NoteProperty -Name version_certified -Value ([bool]$package.version_certified) -Force
+    $state | Add-Member -MemberType NoteProperty -Name version_warning -Value $package.warning -Force
+    $state | Add-Member -MemberType NoteProperty -Name app_verified_at -Value $liveVerifiedAt -Force
+    $state | Add-Member -MemberType NoteProperty -Name live_identity_receipt -Value $liveIdentityReceipt -Force
     Write-JsonAtomic -Path $Layout.InstallStatePath -Value $state
     [pscustomobject][ordered]@{
         schema_version = 1; ok = $true; command = 'start'; dry_run = $false; port = $Port
         bind_address = '127.0.0.1'; activated_process_id = $processId; engine = $engine
+        package_version = $package.package_version; version_certified = [bool]$package.version_certified; warning = $package.warning
+        identity_receipt = $liveIdentityReceipt
     }
 }
 
@@ -1071,8 +1316,13 @@ function Invoke-StatusCommand {
         schema_version = 1; ok = $true; command = 'status'; installed = [bool]($state -and $state.installed)
         enabled = [bool]($state -and $state.enabled); verified = $verified; install_root = $Layout.Root
         release_path = if ($state) { $state.release_path } else { $null }; tree_sha256 = if ($state) { $state.tree_sha256 } else { $null }
-        port = $Port; bind_address = '127.0.0.1'; cdp_ready = [bool]$probe.ready
+        port = $Port; bind_address = '127.0.0.1'; listener_responding = [bool]$probe.listener_present
+        listener_absent = [bool]$probe.listener_absent; http_responding = [bool]$probe.http_responding
+        cdp_trusted = [bool]$probe.trusted; cdp_ready = [bool]$probe.ready
         app_found = [bool]$package; aumid = if ($package) { $package.aumid } else { $null }
+        package_version = if ($package) { $package.package_version } else { $null }
+        version_certified = [bool]($package -and $package.version_certified)
+        warning = if ($package) { $package.warning } else { $null }
         session = $session; verification = $verification; warnings = @($stateError, $packageError | Where-Object { $_ })
     }
 }
@@ -1094,8 +1344,13 @@ function Invoke-DoctorCommand {
     $checks.Add([pscustomobject]@{ name = 'loopback_only'; ok = $true; detail = "127.0.0.1:$Port" })
     $package = $null
     try {
-        $package = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:$DryRun
-        $checks.Add([pscustomobject]@{ name = 'codex_appx'; ok = $true; detail = $package.aumid })
+        $package = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:([bool]$AppxManifestPath)
+        $checks.Add([pscustomobject]@{ name = 'codex_appx'; ok = $true; detail = "$($package.aumid) / Store=$($package.signature_kind) / Status=$($package.package_status)" })
+        $checks.Add([pscustomobject]@{
+                name = 'codex_version'; ok = $true; certified = [bool]$package.version_certified
+                detail = "$($package.package_version) (certified: $($package.certified_versions -join ', '))"
+                warning = $package.warning
+            })
         $checks.Add([pscustomobject]@{ name = 'codex_executable'; ok = (Test-Path -LiteralPath $package.executable -PathType Leaf); detail = $package.executable })
     }
     catch { $checks.Add([pscustomobject]@{ name = 'codex_appx'; ok = $false; detail = $_.Exception.Message }) }
@@ -1144,8 +1399,8 @@ function Invoke-RestoreCommand {
     if ($installed.state.port) { $Port = [int]$installed.state.port }
     $probe = Test-CdpEndpoint -Port $Port
     if (-not $verification.ok) {
-        if ($probe.endpoint_responding) {
-            throw "Managed release is corrupt and CDP is still reachable. Quit Codex normally, confirm the listener is gone, then retry restore/uninstall. The corrupt core will not be executed. Verification: $($verification.errors -join '; ')"
+        if (-not $probe.listener_absent) {
+            throw "Managed release is corrupt and the CDP port is present or cannot be proven inactive. Quit Codex normally, confirm the listener is gone, then retry restore/uninstall. State and engine were preserved; the corrupt core was not executed. Probe: $($probe.binding_error) Verification: $($verification.errors -join '; ')"
         }
         if ($DryRun) {
             return [pscustomobject][ordered]@{
@@ -1165,12 +1420,12 @@ function Invoke-RestoreCommand {
         }
     }
     $package = $null
-    if ($probe.endpoint_responding) {
-        $package = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:$DryRun
+    if (-not $probe.listener_absent) {
+        $package = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:([bool]$AppxManifestPath)
         $probe = Test-CdpEndpoint -Port $Port -ExpectedExecutable $package.executable
     }
-    if ($probe.endpoint_responding -and -not $probe.ready) {
-        throw "Refusing to alter restore state while CDP port ${Port} is not verified loopback-only: $($probe.binding_error)"
+    if (-not $probe.ready -and -not $probe.listener_absent) {
+        throw "Refusing to alter restore state while CDP port ${Port} is present or cannot be verified: $($probe.binding_error) State and engine were preserved."
     }
     $sessionActive = Test-SessionMayBeApplied -Path $Layout.SessionStatePath -Port $Port
     $shouldRemove = ([bool]$installed.state.enabled -or $sessionActive) -and [bool]$probe.ready
@@ -1183,7 +1438,9 @@ function Invoke-RestoreCommand {
     }
     $engine = $null
     if ($shouldRemove) {
-        if (-not $package) { $package = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName }
+        if (-not $package) {
+            $package = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:([bool]$AppxManifestPath)
+        }
         $engine = Invoke-CoreCli -Action remove -Package $package -ReleasePath $installed.release_path -SessionStatePath $Layout.SessionStatePath -Port $Port
     }
     $state = $installed.state
@@ -1191,7 +1448,7 @@ function Invoke-RestoreCommand {
     $state | Add-Member -MemberType NoteProperty -Name last_restored_at -Value (Get-UtcTimestamp) -Force
     Write-JsonAtomic -Path $Layout.InstallStatePath -Value $state
     [pscustomobject][ordered]@{
-        schema_version = 1; ok = $true; command = 'restore'; dry_run = $false; already_inactive = (-not $shouldRemove); engine = $engine
+        schema_version = 1; ok = $true; command = 'restore'; dry_run = $false; already_inactive = [bool]($probe.listener_absent -and -not $shouldRemove); engine = $engine
         normal_restart_performed = $false; cdp_listener_retained = [bool]$probe.ready; restart_required = [bool]$probe.ready
         warning = if ($probe.ready) { 'Quit Codex and reopen it normally to close the verified CDP listener.' } else { $null }
     }
@@ -1260,6 +1517,12 @@ function Invoke-PurgeCommand {
         [string]$Confirm
     )
     $root = Assert-SafeManagedPath -Path $Layout.Root -ExpectedLeaf $script:ProductName
+    $state = Get-InstallState -Layout $Layout
+    $port = if ($state -and $state.PSObject.Properties['port'] -and $state.port) { [int]$state.port } else { 9229 }
+    $sessionActive = Test-SessionMayBeApplied -Path $Layout.SessionStatePath -Port $port
+    if ([bool]($state -and $state.PSObject.Properties['enabled'] -and $state.enabled) -or $sessionActive) {
+        throw 'Refusing to purge enabled or possibly applied skin state. Run restore (or uninstall) successfully before purge; state and engine were preserved.'
+    }
     if ($DryRun) {
         return [pscustomobject][ordered]@{
             schema_version = 1; ok = $true; command = 'purge'; dry_run = $true; would_remove = $root
@@ -1289,9 +1552,27 @@ function Invoke-CodexSkinCommand {
         [string]$AppxManifestPath,
         [string]$PackageFamilyName
     )
-    if ($Launch -and $NoLaunch) { throw '-Launch and -NoLaunch cannot be used together.' }
-    if ($Command -ne 'install' -and ($Launch -or $NoLaunch)) { throw '-Launch/-NoLaunch apply only to install.' }
+    if ($Launch) { throw 'Install never starts Codex. Run the separate start command after install and verify.' }
+    if ($Command -ne 'install' -and $NoLaunch) { throw '-NoLaunch applies only to install.' }
     $layout = Get-CodexSkinLayout -InstallRoot $InstallRoot
+    $platformTestRoot = Get-PlatformTestScratchRoot
+    if ($platformTestRoot) {
+        Assert-PlatformTestLayout -Layout $layout -ScratchRoot $platformTestRoot
+        if ($Command -eq 'install') {
+            Assert-PlatformTestPath -Path $SourceRoot -ScratchRoot $platformTestRoot -Description 'source root' | Out-Null
+        }
+        if ($AppxManifestPath) {
+            Assert-PlatformTestPath -Path $AppxManifestPath -ScratchRoot $platformTestRoot -Description 'Appx manifest' | Out-Null
+        }
+        if (@('install', 'start', 'status', 'doctor', 'restore', 'uninstall') -contains $Command) {
+            if (-not $AppxManifestPath -or -not $PackageFamilyName) {
+                throw "Fixture command '$Command' requires explicit -AppxManifestPath and -PackageFamilyName inside the guarded scratch root."
+            }
+        }
+        if ($Command -eq 'start' -and -not $DryRun) {
+            throw 'Fixture mode forbids live start; only start --dry-run is permitted.'
+        }
+    }
     $mutex = $null
     $lockAcquired = $false
     try {
@@ -1303,7 +1584,7 @@ function Invoke-CodexSkinCommand {
             if (-not $lockAcquired) { throw "Another Codex QQ Skin lifecycle command is already running for '$($layout.Root)'." }
         }
         switch ($Command) {
-            'install' { Invoke-InstallCommand -Layout $layout -SourceRoot $SourceRoot -DryRun:$DryRun -Launch:$Launch -Port $Port -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName }
+            'install' { Invoke-InstallCommand -Layout $layout -SourceRoot $SourceRoot -DryRun:$DryRun -Port $Port -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName }
             'start' { Invoke-StartCommand -Layout $layout -Port $Port -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -DryRun:$DryRun }
             'status' { Invoke-StatusCommand -Layout $layout -Port $Port -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName }
             'doctor' { Invoke-DoctorCommand -Layout $layout -Port $Port -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -DryRun:$DryRun }

@@ -122,6 +122,10 @@ export async function executeCommand(options, dependencies = {}) {
       port: options.port,
       timeoutMs: options.timeoutMs,
       targetId: options.targetId ?? rememberedTargetId,
+      trustedFileRoot: options.trustedFileRoot,
+      cleanupOnly:
+        options.command === "remove" &&
+        Boolean(options.targetId ?? rememberedTargetId),
     });
     status = transitionSession(status, "connected", { target }, deps.now());
     await store.save(status);
@@ -131,7 +135,11 @@ export async function executeCommand(options, dependencies = {}) {
       commandTimeoutMs: options.timeoutMs,
     });
     if (options.command !== "remove") {
-      await deps.verifySurface(client, { timeoutMs: options.timeoutMs });
+      await deps.verifySurface(client, {
+        timeoutMs: options.timeoutMs,
+        targetUrl: target.url,
+        trustedFileRoot: options.trustedFileRoot,
+      });
     }
     if (options.command === "discover") return { ok: true, status };
     if (options.command === "status") {
@@ -196,7 +204,10 @@ export async function executeCommand(options, dependencies = {}) {
         );
         await store.save(status);
       }
-      const applied = await applyTheme(client, theme);
+      const applied = await applyTheme(client, theme, {
+        targetUrl: target.url,
+        trustedFileRoot: options.trustedFileRoot,
+      });
       const appliedAt = deps.now().toISOString();
       status = transitionSession(
         status,
@@ -339,6 +350,7 @@ export function parseArgs(argv) {
     ["--target-id", "targetId"],
     ["--script-id", "scriptIdentifier"],
     ["--timeout", "timeoutMs"],
+    ["--trusted-file-root", "trustedFileRoot"],
   ]);
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index];
@@ -429,6 +441,7 @@ export function usage() {
     "  node core/cli.mjs apply    --port <port> --state <file> [--theme <dir>] [--json]",
     "  node core/cli.mjs remove   --port <port> --state <file> [--json]",
     "  node core/cli.mjs status   --port <port> [--state <file>] [--json]",
+    "  Platform launchers may add --trusted-file-root <app.asar> for file:// targets.",
     "",
     "Safety: only ws://127.0.0.1:<port> targets are accepted.",
   ].join("\n");

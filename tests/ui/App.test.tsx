@@ -30,9 +30,9 @@ describe("Codex 2006 preview", () => {
   it("changes the active project without replacing the real conversation surface", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByRole("button", { name: "showdex" }));
+    await user.click(screen.getByRole("button", { name: "task-board" }));
     expect(
-      screen.getByRole("heading", { name: "Codex 2006 - showdex" }),
+      screen.getByRole("heading", { name: "Codex 2006 - task-board" }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("conversation")).toBeInTheDocument();
     expect(screen.getByLabelText("给 Codex 发送消息")).toBeInTheDocument();
@@ -51,6 +51,16 @@ describe("Codex 2006 preview", () => {
     expect(
       screen.getByRole("button", { name: /^发送\(S\)/ }),
     ).toBeInTheDocument();
+  });
+
+  it("opens the model menu and keeps the selected model visible", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "5.6 Sol 高⌄" }));
+    await user.click(screen.getByRole("menuitem", { name: "5.6 Terra 中" }));
+    expect(
+      screen.getByRole("button", { name: "5.6 Terra 中⌄" }),
+    ).toHaveAttribute("aria-expanded", "false");
   });
 
   it("copies a code block through the native clipboard contract", async () => {

@@ -50,15 +50,15 @@ export function ConversationPane({ title }: ConversationPaneProps) {
           <p>结构确认没问题：</p>
           <ul>
             <li>
-              <code>redeem_codes</code>、<code>push_tokens</code> 与 migration
+              <code>feature_flags</code>、<code>job_tokens</code> 与 migration
               一致。
             </li>
             <li>
-              <code>android_subscriptions</code> 多了 <code>free_trial</code>{" "}
+              <code>user_preferences</code> 多了 <code>trial_mode</code>{" "}
               字段，这是后续的增量字段，不影响 baseline。
             </li>
             <li>
-              <code>d1_migrations</code> 已存在，但缺少历史记录。
+              <code>schema_migrations</code> 已存在，但缺少历史记录。
             </li>
           </ul>
           <p>现在补记录：</p>
@@ -66,7 +66,7 @@ export function ConversationPane({ title }: ConversationPaneProps) {
           <p>然后：</p>
           <CodeBlock code={codeBlocks[1]} />
           <p>
-            确认只显示 <code>0003_push_delivery_dedup.sql</code> 后，再运行：
+            确认只显示 <code>0003_job_queue.sql</code> 后，再运行：
           </p>
           <CodeBlock code={codeBlocks[2]} />
           <p>这不会影响现有业务数据。</p>

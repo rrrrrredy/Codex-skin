@@ -643,6 +643,7 @@ textarea:focus-visible {
 }
 .composer-tools,
 .model-select {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -661,6 +662,30 @@ textarea:focus-visible {
   background: transparent;
   color: #183f79;
   font-size: 14px;
+}
+.model-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 7px);
+  z-index: 40;
+  display: grid;
+  width: 176px;
+  gap: 3px;
+  padding: 5px;
+  border: 1px solid #6f9dca;
+  border-radius: 5px;
+  background: #f8fcff;
+  box-shadow: 0 8px 20px rgb(25 72 119 / 28%);
+}
+.model-select .model-menu button {
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  text-align: left;
+}
+.model-select .model-menu button:is(:hover, [aria-current="true"]) {
+  border-color: #91b6da;
+  background: linear-gradient(#fff, #d9ecfd);
 }
 .send-button {
   display: grid;
