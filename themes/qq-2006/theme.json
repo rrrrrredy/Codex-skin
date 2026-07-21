@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "qq-2006",
   "name": "Codex 2006",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "A blue QQ 2006-inspired desktop frame adapted to Codex tasks, repositories, review and chat.",
   "entrypoints": {
     "style": "skin.css",

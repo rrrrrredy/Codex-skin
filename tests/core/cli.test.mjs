@@ -7,9 +7,10 @@ const target = {
   id: "page-1",
   type: "page",
   title: "Codex",
-  url: "file:///codex",
+  url: "file:///fixture/app.asar/index.html",
   webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/page-1",
 };
+const trustedFileRoot = "file:///fixture/app.asar";
 
 test("CLI parser keeps the platform contract and rejects unsafe ports", () => {
   assert.deepEqual(
@@ -64,15 +65,23 @@ test("apply and remove share a persisted script identifier", async () => {
         ) {
           return { result: { value: { removed: true } } };
         }
-        if (method === "Runtime.evaluate")
-          return { result: { value: { ok: true } } };
+        if (method === "Runtime.evaluate") {
+          return {
+            result: { value: { ok: true, theme: { id: "qq-2006" } } },
+          };
+        }
         return {};
       },
       async close() {},
     }),
   };
   const applied = await executeCommand(
-    { command: "apply", port: 9222, timeoutMs: 5000 },
+    {
+      command: "apply",
+      port: 9222,
+      timeoutMs: 5000,
+      trustedFileRoot,
+    },
     dependencies,
   );
   assert.equal(applied.ok, true);
@@ -81,7 +90,12 @@ test("apply and remove share a persisted script identifier", async () => {
 
   calls.length = 0;
   const reapplied = await executeCommand(
-    { command: "apply", port: 9222, timeoutMs: 5000 },
+    {
+      command: "apply",
+      port: 9222,
+      timeoutMs: 5000,
+      trustedFileRoot,
+    },
     dependencies,
   );
   assert.equal(reapplied.ok, true);
@@ -135,6 +149,76 @@ test("remove fails safely when no saved reload-hook identifier exists", async ()
   assert.equal(result.status.error.code, "E_STATE_REQUIRED");
 });
 
+test("remove reconnects to the remembered target for cleanup after navigation", async () => {
+  const store = new MemoryStore();
+  const discoverCalls = [];
+  let navigated = false;
+  const dependencies = {
+    platform: "win32",
+    store,
+    discover: async (options) => {
+      discoverCalls.push(options);
+      return navigated
+        ? { ...target, title: "Example", url: "https://example.com/" }
+        : target;
+    },
+    loadTheme: async () => ({
+      root: "D:\\Codex\\Codex-skin\\themes\\qq-2006",
+      manifest: {
+        id: "qq-2006",
+        name: "Codex 2006",
+        version: "1.0.0",
+        compatibility: { platforms: ["win32", "darwin"] },
+      },
+      sha256: "a".repeat(64),
+      css: "body{}",
+      renderer: "(function () {})",
+    }),
+    verifySurface: async () => ({ ok: true, matched: ["main.main-surface"] }),
+    connect: async () => ({
+      async call(method, params) {
+        if (method === "Page.addScriptToEvaluateOnNewDocument") {
+          return { identifier: "cleanup-after-navigation" };
+        }
+        if (
+          method === "Runtime.evaluate" &&
+          params.expression.includes("removed:")
+        ) {
+          return { result: { value: { removed: true } } };
+        }
+        if (method === "Runtime.evaluate") {
+          return {
+            result: { value: { ok: true, theme: { id: "qq-2006" } } },
+          };
+        }
+        return {};
+      },
+      async close() {},
+    }),
+  };
+
+  const applied = await executeCommand(
+    {
+      command: "apply",
+      port: 9222,
+      timeoutMs: 5000,
+      trustedFileRoot,
+    },
+    dependencies,
+  );
+  assert.equal(applied.ok, true);
+
+  navigated = true;
+  const removed = await executeCommand(
+    { command: "remove", port: 9222, timeoutMs: 5000 },
+    dependencies,
+  );
+  assert.equal(removed.ok, true);
+  assert.equal(removed.status.state, "removed");
+  assert.equal(discoverCalls.at(-1).cleanupOnly, true);
+  assert.equal(discoverCalls.at(-1).targetId, target.id);
+});
+
 test("full core path discovers, upgrades WebSocket, loads the theme, and applies via CDP", async (t) => {
   let local;
   const methods = [];
@@ -145,21 +229,25 @@ test("full core path discovers, upgrades WebSocket, loads the theme, and applies
         return { identifier: "integration-script" };
       if (
         command.method === "Runtime.evaluate" &&
-        command.params.expression.includes("const strongSelectors")
+        command.params.expression.includes("domOk: candidates.length")
       ) {
         return {
           result: {
             value: {
-              ok: true,
-              matched: ['[role="main"]'],
+              domOk: true,
+              matched: ["main.main-surface"],
+              rootCount: 1,
               title: "Codex",
-              url: "app://codex/",
+              url: "file:///fixture/app.asar/index.html",
             },
           },
         };
       }
-      if (command.method === "Runtime.evaluate")
-        return { result: { value: { ok: true } } };
+      if (command.method === "Runtime.evaluate") {
+        return {
+          result: { value: { ok: true, theme: { id: "qq-2006" } } },
+        };
+      }
       return {};
     },
     (_request, response) => {
@@ -170,7 +258,7 @@ test("full core path discovers, upgrades WebSocket, loads the theme, and applies
             id: "integration-page",
             type: "page",
             title: "Codex",
-            url: "file:///codex/app.html",
+            url: "file:///fixture/app.asar/index.html",
             webSocketDebuggerUrl: `ws://127.0.0.1:${local.port}/devtools/page/integration-page`,
           },
         ]),
@@ -179,7 +267,12 @@ test("full core path discovers, upgrades WebSocket, loads the theme, and applies
   );
   t.after(local.close);
   const result = await executeCommand(
-    { command: "apply", port: local.port, timeoutMs: 5000 },
+    {
+      command: "apply",
+      port: local.port,
+      timeoutMs: 5000,
+      trustedFileRoot,
+    },
     { platform: "win32", store: new MemoryStore() },
   );
   assert.equal(result.ok, true, result.status.error?.message);

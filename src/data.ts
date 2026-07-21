@@ -40,23 +40,23 @@ export const primaryNav: NavItem[] = [
 ];
 
 export const pinnedWorkspaces = [
-  "hn",
-  "hma",
-  "lingmo",
-  "notepal-app",
-  "imgcook",
+  "demo-home",
+  "notes-lab",
+  "desktop-kit",
+  "sample-app",
+  "asset-studio",
 ];
 
 export const projects = [
-  "showdex",
-  "epubkit-electron",
-  "anyicon",
-  "prisma-schema",
-  "image-agent",
+  "task-board",
+  "docs-viewer",
+  "icon-kit",
+  "schema-lab",
+  "image-tools",
 ];
 
 export const codeBlocks = [
-  `./node_modules/.bin/wrangler d1 execute haiker --remote --command \\\n"INSERT OR IGNORE INTO d1_migrations (name)\nVALUES ('0001_initial.sql'), ('0002_push_notifications.sql');"`,
-  "./node_modules/.bin/wrangler d1 migrations list haiker --remote",
-  "./node_modules/.bin/wrangler d1 migrations apply haiker --remote",
+  `./node_modules/.bin/wrangler d1 execute sample_db --remote --command \\\n"INSERT OR IGNORE INTO schema_migrations (name)\nVALUES ('0001_initial.sql'), ('0002_job_queue.sql');"`,
+  "./node_modules/.bin/wrangler d1 migrations list sample_db --remote",
+  "./node_modules/.bin/wrangler d1 migrations apply sample_db --remote",
 ];

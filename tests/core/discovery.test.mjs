@@ -6,6 +6,8 @@ import {
 } from "../../core/discovery.mjs";
 import { startDiscoveryServer } from "./helpers.mjs";
 
+const trustedFileRoot = "file:///fixture/app.asar";
+
 test("discovery selects the Codex page and filters unsafe target types", async (t) => {
   let port;
   const local = await startDiscoveryServer((request, response) => {
@@ -28,7 +30,7 @@ test("discovery selects the Codex page and filters unsafe target types", async (
           id: "codex",
           type: "page",
           title: "Codex",
-          url: "file:///codex/app.html",
+          url: "file:///fixture/app.asar/index.html",
           webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/codex`,
         },
       ]),
@@ -36,11 +38,11 @@ test("discovery selects the Codex page and filters unsafe target types", async (
   });
   port = local.port;
   t.after(local.close);
-  const target = await discoverCodexTarget({ port });
+  const target = await discoverCodexTarget({ port, trustedFileRoot });
   assert.equal(target.id, "codex");
   assert.equal(Object.isFrozen(target), true);
   assert.deepEqual(
-    (await listCodexTargets({ port })).map((item) => item.id),
+    (await listCodexTargets({ port, trustedFileRoot })).map((item) => item.id),
     ["codex"],
   );
 });
@@ -53,16 +55,19 @@ test("discovery rejects a target that redirects the WebSocket off loopback", asy
           id: "bad",
           type: "page",
           title: "Codex",
-          url: "file:///codex",
+          url: "file:///fixture/app.asar/index.html",
           webSocketDebuggerUrl: "ws://example.com:9222/devtools/page/bad",
         },
       ]),
     );
   });
   t.after(local.close);
-  await assert.rejects(discoverCodexTarget({ port: local.port }), {
-    code: "E_NOT_LOOPBACK",
-  });
+  await assert.rejects(
+    discoverCodexTarget({ port: local.port, trustedFileRoot }),
+    {
+      code: "E_NOT_LOOPBACK",
+    },
+  );
 });
 
 test("discovery rejects a loopback target on a different port", async (t) => {
@@ -73,16 +78,19 @@ test("discovery rejects a loopback target on a different port", async (t) => {
           id: "bad-port",
           type: "page",
           title: "Codex",
-          url: "file:///codex",
+          url: "file:///fixture/app.asar/index.html",
           webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/page/bad",
         },
       ]),
     );
   });
   t.after(local.close);
-  await assert.rejects(discoverCodexTarget({ port: local.port }), {
-    code: "E_PORT_MISMATCH",
-  });
+  await assert.rejects(
+    discoverCodexTarget({ port: local.port, trustedFileRoot }),
+    {
+      code: "E_PORT_MISMATCH",
+    },
+  );
 });
 
 test("discovery rejects a web page spoofing the Codex title", async (t) => {
@@ -96,6 +104,60 @@ test("discovery rejects a web page spoofing the Codex title", async (t) => {
           title: "Codex",
           url: "https://example.com/codex",
           webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/spoof`,
+        },
+      ]),
+    );
+  });
+  port = local.port;
+  t.after(local.close);
+  await assert.rejects(discoverCodexTarget({ port }), { code: "E_TARGET" });
+});
+
+test("cleanup can reconnect to the remembered target after it navigates away", async (t) => {
+  let port;
+  const local = await startDiscoveryServer((_request, response) => {
+    response.end(
+      JSON.stringify([
+        {
+          id: "remembered",
+          type: "page",
+          title: "Other page",
+          url: "https://example.com/",
+          webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/remembered`,
+        },
+      ]),
+    );
+  });
+  port = local.port;
+  t.after(local.close);
+
+  const target = await discoverCodexTarget({
+    port,
+    targetId: "remembered",
+    cleanupOnly: true,
+  });
+  assert.equal(target.id, "remembered");
+  await assert.rejects(discoverCodexTarget({ port }), { code: "E_TARGET" });
+});
+
+test("discovery rejects untrusted app hosts and file-path substrings", async (t) => {
+  let port;
+  const local = await startDiscoveryServer((_request, response) => {
+    response.end(
+      JSON.stringify([
+        {
+          id: "bad-app-host",
+          type: "page",
+          title: "Codex",
+          url: "app://example/codex",
+          webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/bad-app-host`,
+        },
+        {
+          id: "substring-spoof",
+          type: "page",
+          title: "Codex",
+          url: "file:///tmp/notcodex/index.html",
+          webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/substring-spoof`,
         },
       ]),
     );

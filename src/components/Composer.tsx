@@ -9,6 +9,8 @@ type ComposerProps = {
 
 export function Composer({ busy, onSend, onStop }: ComposerProps) {
   const [value, setValue] = useState("要求后续变更");
+  const [model, setModel] = useState("5.6 Sol 高");
+  const [modelOpen, setModelOpen] = useState(false);
   const submit = () => {
     if (busy) {
       onStop();
@@ -69,9 +71,39 @@ export function Composer({ busy, onSend, onStop }: ComposerProps) {
           <RetroIcon name="smile" size={19} />
           <span>⌄</span>
         </div>
-        <div className="model-select">
+        <div
+          className="model-select"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setModelOpen(false);
+          }}
+        >
           <RetroIcon name="bolt" size={18} />
-          <button type="button">5.6 Sol 高⌄</button>
+          <button
+            aria-expanded={modelOpen}
+            aria-haspopup="menu"
+            onClick={() => setModelOpen((open) => !open)}
+            type="button"
+          >
+            {model}⌄
+          </button>
+          {modelOpen ? (
+            <div aria-label="模型选择" className="model-menu" role="menu">
+              {["5.6 Sol 高", "5.6 Terra 中"].map((option) => (
+                <button
+                  aria-current={option === model ? "true" : undefined}
+                  key={option}
+                  onClick={() => {
+                    setModel(option);
+                    setModelOpen(false);
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  {option}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
         <button
           className={`send-button ${busy ? "stop-button" : ""}`}

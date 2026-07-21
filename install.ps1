@@ -24,7 +24,6 @@ $sourceRoot = $PSScriptRoot
 $installRoot = $null
 $appxManifestPath = $null
 $packageFamilyName = $null
-$launch = $false
 $noLaunch = $false
 $dryRun = $false
 $yes = $false
@@ -67,7 +66,7 @@ while ($index -lt $raw.Count) {
         { $_ -in @('--install-root', '-InstallRoot') } { $installRoot = Get-OptionValue $token; continue }
         { $_ -in @('--appx-manifest', '--appx-manifest-path', '-AppxManifestPath') } { $appxManifestPath = Get-OptionValue $token; continue }
         { $_ -in @('--package-family-name', '-PackageFamilyName') } { $packageFamilyName = Get-OptionValue $token; continue }
-        { $_ -in @('--launch', '-Launch') } { $launch = $true; $index++; continue }
+        { $_ -in @('--launch', '-Launch') } { Write-UsageError 'install never starts Codex; run the separate start command after install and verify.' }
         { $_ -in @('--no-launch', '-NoLaunch') } { $noLaunch = $true; $index++; continue }
         { $_ -in @('--dry-run', '-DryRun') } { $dryRun = $true; $index++; continue }
         { $_ -in @('--yes', '-Yes') } { $yes = $true; $index++; continue }
@@ -77,7 +76,7 @@ while ($index -lt $raw.Count) {
 Usage: .\install.ps1 [install|start|status|doctor|verify|restore|uninstall|purge] [options]
 Default: install --no-launch
 
-Options: --port N --source-root PATH --install-root PATH --launch --no-launch
+Options: --port N --source-root PATH --install-root PATH --no-launch
          --dry-run --yes --confirm PURGE-CODEX-QQ-SKIN
 '@
             exit 0
@@ -87,8 +86,7 @@ Options: --port N --source-root PATH --install-root PATH --launch --no-launch
 }
 
 if ($port -lt 1024 -or $port -gt 65535) { Write-UsageError 'Port must be between 1024 and 65535.' }
-if ($launch -and $noLaunch) { Write-UsageError '--launch and --no-launch cannot be combined.' }
-if ($command -ne 'install' -and ($launch -or $noLaunch)) { Write-UsageError '--launch/--no-launch apply only to install.' }
+if ($command -ne 'install' -and $noLaunch) { Write-UsageError '--no-launch applies only to install.' }
 
 $entrypoint = Join-Path $PSScriptRoot 'windows\codex-skin.ps1'
 if (-not (Test-Path -LiteralPath $entrypoint -PathType Leaf)) {
@@ -98,7 +96,6 @@ $parameters = @{
     Command = $command
     Port = $port
     SourceRoot = $sourceRoot
-    Launch = $launch
     NoLaunch = $noLaunch
     DryRun = $dryRun
     Yes = $yes
