@@ -45,6 +45,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 verify
 - 受管 release 路径、tree SHA-256、文件数、安装目录和状态/receipt 文件位置；
 - 安装过程中没有启动或重启 Codex；
 - 后续启用命令，以及 `restore` / `uninstall` / 双确认 `purge` 命令；
-- synthetic 预览或 fixture 不是实机兼容性证据；若还没有该平台真实生命周期证据，明确标记为实验版候选。
+- synthetic 预览或 fixture 不是实机兼容性证据；若还没有该平台真实生命周期证据，必须明确标记为“未经真实目标机验证”，不得声称该平台或客户端版本已经实测兼容。
 
 本仓库当前公开，可直接从上述 URL 读取。若安装的是私有 fork，分享链接不会自动授予读取权限；此时应停止并让用户使用已有 GitHub 授权，不能索要明文访问令牌。

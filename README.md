@@ -128,7 +128,7 @@ pnpm release:check
 
 外置注入比修改安装包更容易恢复，但它仍然依赖 Codex 视图的页面结构。Windows `26.715.4045.0` 与 macOS `26.715.4045` 只是自动化 fixture 使用的版本标记，不代表实机兼容，也不是启动授权名单。官方客户端升级后，`doctor` 会报告新版本尚未实测；`start` 仍必须重新验证官方身份、回环 CDP 进程、受约束的 `app://`/包内 `file://` 文档、Codex 标题和唯一的 Codex DOM 锚点。任何真实硬检查失败都会停止，皮肤不会猜测注入。
 
-当前仓库应视为**实验版候选**，不是已完成双平台实机验收的稳定版。Windows 尚缺真实应用上的 install→start→restore→uninstall/purge 闭环；macOS 尚缺真实签名应用、Gatekeeper、traffic lights 与完整生命周期证据。满足 [本地验证记录](docs/LOCAL-VERIFICATION.md) 中的稳定版门槛后，才应创建稳定 tag/release。
+`v1.0.0` 冻结的是源码、主题合同和双平台安装器接口，可作为稳定分发版本；它**不包含真实目标机兼容认证**。Windows 尚未在真实应用上完成 install→start→restore→uninstall/purge 闭环，macOS 也尚未在真实签名应用上验证 Gatekeeper、traffic lights 与完整生命周期，因此当前官方客户端仍应显示 `version_certified=false`，安装者必须逐机执行 `doctor`、dry-run 和运行时硬检查。这里的“稳定”不表示所有 Codex 版本或电脑已经实测兼容，完整证据边界见 [本地验证记录](docs/LOCAL-VERIFICATION.md)。
 
 ## License
 

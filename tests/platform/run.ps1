@@ -38,7 +38,7 @@ $macScript = Get-Content -LiteralPath (Join-Path $repoRoot 'macos\codex-skin') -
 foreach ($required in @(
     'EXPECTED_BUNDLE_ID="com.openai.codex"',
     'EXPECTED_TEAM_ID="2DC432GLL2"',
-    'CERTIFIED_APP_VERSIONS=("26.715.4045")',
+    'CERTIFIED_APP_VERSIONS=()',
     'ELECTRON_RUN_AS_NODE=1',
     '--remote-debugging-address=127.0.0.1',
     '/usr/bin/codesign --verify --deep --strict',
@@ -393,8 +393,8 @@ try {
 
     $freshDoctor = Invoke-FixtureDoctorWithAbsentCdp -InstallRoot $dryRunRoot -ManifestPath (Join-Path $fixtureApp 'AppxManifest.xml') -PackageFamilyName 'OpenAI.Codex_fixture'
     Assert-True $freshDoctor.ok 'doctor treats a fresh managed release as optional when the Appx identity is verified'
-    $certifiedCheck = @($freshDoctor.checks | Where-Object { $_.name -eq 'codex_version' })[0]
-    Assert-True ($certifiedCheck.ok -and $certifiedCheck.certified -and -not $certifiedCheck.warning) 'doctor records a certified Appx version without warning'
+    $baselineVersionCheck = @($freshDoctor.checks | Where-Object { $_.name -eq 'codex_version' })[0]
+    Assert-True ($baselineVersionCheck.ok -and -not $baselineVersionCheck.certified -and $baselineVersionCheck.warning -match 'has not been certified') 'doctor records the fixture Appx version as uncertified'
 
     $newVersionDoctor = Invoke-FixtureDoctorWithAbsentCdp -InstallRoot $dryRunRoot -ManifestPath (Join-Path $newVersionFixtureApp 'AppxManifest.xml') -PackageFamilyName 'OpenAI.Codex_fixture'
     $newVersionCheck = @($newVersionDoctor.checks | Where-Object { $_.name -eq 'codex_version' })[0]
@@ -765,7 +765,7 @@ try {
     Assert-True (-not $installed1.launched -and -not $installed2.launched) 'install always reports launched=false'
     Assert-True ((Test-Path -LiteralPath $installed1.launcher -PathType Leaf) -and (Test-Path -LiteralPath $installed1.shortcut -PathType Leaf)) 'install creates owned Windows launcher entries'
     Assert-True ($installed1.tree_sha256 -eq $digest1.tree_sha256) 'install records the source tree digest'
-    Assert-True ($installed1.package_version -eq '26.715.4045.0' -and $installed1.version_certified) 'install records the certified Appx version'
+    Assert-True ($installed1.package_version -eq '26.715.4045.0' -and -not $installed1.version_certified -and $installed1.warning) 'install records the fixture Appx version as uncertified'
     $verified = Invoke-CodexSkinCommand -Command verify -InstallRoot $installRoot
     Assert-True ($verified.ok -and $verified.checked_files -eq $fixtureFiles.Count) 'verify checks the installed release'
     $launcherResult = @(& $installed1.launcher verify) -join "`n"
@@ -889,7 +889,7 @@ try {
     $app = Resolve-CodexManifestInfo -ManifestPath (Join-Path $fixtureApp 'AppxManifest.xml') -PackageFamilyName 'OpenAI.Codex_fixture'
     Assert-True ($app.aumid -eq 'OpenAI.Codex_fixture!Codex') 'Appx manifest resolves the exact AUMID'
     Assert-True ($app.executable -eq (Join-Path $fixtureApp 'Codex.exe')) 'Appx manifest resolves the packaged executable'
-    Assert-True ($app.package_version -eq '26.715.4045.0' -and $app.version_certified -and -not $app.warning) 'Appx manifest resolves an explicitly certified version'
+    Assert-True ($app.package_version -eq '26.715.4045.0' -and -not $app.version_certified -and $app.warning -match 'has not been certified') 'Appx manifest resolves the fixture version without certifying it'
     $expectedTrustedFileRoot = [System.IO.Path]::GetFullPath((Join-Path $fixtureApp 'resources\app.asar'))
     $corePlans = & $module {
         param($Package, $ReleasePath, $StatePath)

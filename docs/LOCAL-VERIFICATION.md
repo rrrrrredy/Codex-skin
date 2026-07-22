@@ -92,12 +92,14 @@ macOS 脚本已通过 Bash 语法、18 文件最小清单的静态契约和完�
 
 日志不得包含访问令牌、未脱敏 WebSocket URL、对话正文或其他用户内容。fixture 的 `Fixture`/`fixture-only` receipt、Chromium harness 和 synthetic 截图只能进入“开发证据”，不能替代上述真实主机证据。
 
-## 稳定版门槛
+## v1.0.0 发布边界
 
-当前结论：**Hold stable release；只可标记实验版候选。** 满足以下条件后才能建立稳定 tag/release：
+`v1.0.0` 的稳定范围是源码、主题合同与安装器接口。项目明确取消把真实目标机验证作为本次发布前置条件，因此可以建立稳定 tag/release，但必须同时公开以下限制：
 
-- Windows 当前官方版本在真实 Microsoft Store 应用上完成上述全链路，至少覆盖 x64；arm64 若未实测必须在兼容表中明确未验。
-- macOS 当前官方版本在真实、Gatekeeper 接受的官方应用上完成 Apple Silicon 全链路，并检查原生 traffic lights；Intel 若未实测必须明确未验。
-- 至少一次桌面应用更新回归证明：未知官方版本会显示“未实测” warning，但仍完整执行身份、listener、文档和 DOM 硬检查；旧皮肤可安全 restore；只有真实 smoke 通过后才把该版本标记为已实测。
-- 真实账户具备要展示的 Codex 原生视图/审批/附件/模型能力；没有该功能开关时，不用 synthetic 控件冒充。
-- 发布 commit、源码归档摘要、双平台证据包和已知限制相互对应。GitHub Actions 不是门槛，也不能替代这些真实主机证据。
+- Windows 当前官方版本尚未在真实 Microsoft Store 应用上完成全生命周期或原生 UI smoke；x64/arm64 均不得标记为已实测兼容。
+- macOS 当前官方版本尚未在真实、Gatekeeper 接受的官方应用上完成 Apple Silicon/Intel 全生命周期，也没有真实 traffic lights 证据。
+- 桌面应用更新回归、真实账户灰度能力、真实 DOM/AX/portal 和所有原生设置仍未经过目标机验证；synthetic 控件不得冒充这些证据。
+- `version_certified=false` 必须继续保留；每台目标电脑仍需执行 `doctor`、dry-run、身份/签名、listener、文档和 DOM 硬检查，任何失败都必须停止。
+- 发布 commit、现有 fixture/只读证据和已知限制必须相互对应。GitHub Actions 不是门槛，也没有被使用。
+
+因此，`v1.0.0` 可以称为稳定分发版本，但不能称为“Windows/macOS 实机认证版”或承诺任意 Codex 版本必然可用。

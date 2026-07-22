@@ -6,7 +6,7 @@
 
 - `pnpm release:check`：格式、构建、UI、core、当前宿主平台的完整 fixture 与 Playwright E2E；它不会把一台 Windows 机器冒充成真实 macOS 主机。
 - `pnpm test:core`：真实执行注入 bootstrap，验证唯一 root、root 替换、未知或歧义页面 fail closed、清理与 portal 层级不被改写。
-- `pnpm test:platform`：当前宿主平台执行完整隔离生命周期，另一平台执行静态合同检查。发布记录必须另存 Windows fixture 与 `tests/platform/run.sh` 的结果；稳定版仍要求真实双平台 smoke。
+- `pnpm test:platform`：当前宿主平台执行完整隔离生命周期，另一平台执行静态合同检查。发布记录必须另存 Windows fixture 与 `tests/platform/run.sh` 的结果；它们只能证明安装器合同，不认证真实客户端版本。
 - `pnpm test:theme-harness`：正式 `theme.json + renderer.js + skin.css` 的合成原生界面合同。
 
 合成合同覆盖导航、会话、编辑器、Composer、代码复制、模型、附件、审批、终端、Review、Browser、Computer Use、Settings、菜单、模态框、Escape/焦点恢复、窄窗、125% zoom 和 DPR 2。当前清单为 75 个控件（原有 56 个，加上 10 个能力入口和 9 个设置控件），每个控件都必须产生可观察状态变化，不能只检查“看得见”。
@@ -36,15 +36,16 @@ Playwright 固定使用 2 个 worker：75 控件的正式主题合同与预览�
 | 平台 fixture       | 安装器的路径、身份、恢复和清理逻辑                                 | Store/App bundle 的真实签名与桌面生命周期         |
 | 真实 Windows/macOS | 官方应用身份、完整 install/start/restore/uninstall、系统窗口与截图 | 未来版本或所有账号功能开关                        |
 
-因此合成测试通过只能发布 Beta，不能替代真实双平台 smoke。
+因此合成测试可以支持源码、主题合同和安装器接口的稳定分发，但不能替代真实双平台 smoke，也不能把任何客户端版本标记为 `version_certified=true`。
 
-## 稳定版门槛
+## v1.0.0 发布门槛
 
-1. 在独立 Windows 测试机完成 `doctor → dry-run → install --no-launch → verify → start → 原生功能 smoke → restore → uninstall`。
-2. 在真实 macOS 14+ Apple Silicon 主机完成同一流程。
-3. 记录应用版本、包/bundle 身份、脱敏日志、前后文件清单、端口状态和产品截图。
-4. 对 Settings、审批、Composer、附件、模型、终端、Review、Browser 与 Computer Use 做真实交互抽样。
-5. 三个独立子 agent 分别审查原生控件不变性、安装/恢复安全、视觉/无障碍；任何 P0/P1 或缺失证据都阻断稳定版。
-6. 创建不可变 tag、GitHub Release 和 SHA-256 清单；Actions 恢复额度后只作为额外 CI。
+1. `pnpm release:check`、Windows 完整隔离 fixture 和 `tests/platform/run.sh` 全部通过，并明确记录它们不是实机证据。
+2. 75 个合成原生控件、10 项能力入口与 9 项 Settings 代表项全部保持可观察交互；正式 renderer 不创建业务控件。
+3. Windows/macOS 生产认证版本清单为空，所有官方客户端版本均报告 `version_certified=false`，身份、签名、listener、文档和 DOM 硬检查继续失败关闭。
+4. 独立子 agent 审查原生控件不变性、安装/恢复安全、视觉/无障碍和发布声明；任何 P0/P1 都阻断发布。
+5. 创建不可变 tag、GitHub Release、源码归档和 SHA-256 清单；GitHub Actions 不作为门槛。
+
+真实 Windows/macOS 全生命周期、系统窗口截图和原生功能 smoke 已从本次发布前置条件中取消；未来若执行，只能用于新增客户端版本认证，不能追溯性改变本次证据。
 
 当前执行证据和仍未闭环项见 [LOCAL-VERIFICATION.md](LOCAL-VERIFICATION.md)。

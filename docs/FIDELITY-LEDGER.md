@@ -30,4 +30,4 @@
 - 研究报告：`docs/research/QQ-2000-2010-visual-research.md`；同目录 PDF 只保留为较早的视觉研究快照，不是当前工程合同。
 - 自动化：core bootstrap、平台 fixture、正式主题全控件交互、portal/modal、窄窗、zoom/DPR。
 
-合成截图不是实机证明；Windows/macOS 产品截图只有在对应真实主机完成安装与交互 smoke 后才进入稳定版证据。
+合成截图可以随稳定源码分发，用于证明同一主题合同的 Windows/macOS 视觉方向；它们始终不是实机证明，也不进入任何客户端版本的兼容认证证据。
