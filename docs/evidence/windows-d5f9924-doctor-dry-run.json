@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "evidence_type": "windows-real-package-doctor-and-zero-write-dry-run",
+  "recorded_at_utc": "2026-07-22T07:18:22.6104263Z",
+  "source": {
+    "repository": "https://github.com/rrrrrredy/Codex-skin",
+    "commit": "d5f992428a159f8f2fc6f05c65ae78799fe36b4d",
+    "git_tree": "f82f804098f90ff730c7f6ddd2e23a78e04a163a"
+  },
+  "host": {
+    "platform": "windows",
+    "os_version": "10.0.19045.0",
+    "architecture": "X64",
+    "powershell_version": "5.1.19041.6456"
+  },
+  "official_package": {
+    "name": "OpenAI.Codex",
+    "package_full_name_before": "OpenAI.Codex_26.715.8383.0_x64__2p2nqsd0c76g0",
+    "package_full_name_after": "OpenAI.Codex_26.715.8383.0_x64__2p2nqsd0c76g0",
+    "aumid": "OpenAI.Codex_2p2nqsd0c76g0!App",
+    "version": "26.715.8383.0",
+    "signature_kind": "Store",
+    "package_status": "Ok",
+    "version_certified": false,
+    "certified_versions": ["26.715.4045.0"]
+  },
+  "guards": {
+    "managed_root": "%LOCALAPPDATA%\\CodexQQSkin",
+    "managed_root_exists_before": false,
+    "managed_root_exists_after": false,
+    "loopback_port": 64490,
+    "listener_absent_before": true,
+    "listener_absent_after": true
+  },
+  "doctor": {
+    "command": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\\install.ps1 doctor --port 64490",
+    "exit_code": 0,
+    "ok": true,
+    "dry_run": false,
+    "windows_version_ok": true,
+    "windows_architecture_ok": true,
+    "powershell_ok": true,
+    "loopback_only_ok": true,
+    "official_app_ok": true,
+    "official_version_ok": true,
+    "official_executable_ok": true,
+    "managed_release": "not_installed_optional",
+    "cdp_endpoint": "absent_optional"
+  },
+  "install_dry_run": {
+    "command": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\\install.ps1 install --dry-run --no-launch --port 64490",
+    "exit_code": 0,
+    "ok": true,
+    "dry_run": true,
+    "launched": false,
+    "app_verified": true,
+    "file_count": 19,
+    "tree_sha256": "83bfbf4294a6978ebf5243682336d135ac6e6550ab9f5050552595b6fd91d126",
+    "planned_release_path": "%LOCALAPPDATA%\\CodexQQSkin\\engine\\releases\\83bfbf4294a6978ebf5243682336d135ac6e6550ab9f5050552595b6fd91d126"
+  },
+  "evidence_boundary": {
+    "proves": [
+      "the frozen implementation commit recognized the installed official Windows Store Codex package",
+      "doctor observed an unused loopback port and did not require an installed managed release",
+      "the 19-file payload produced a deterministic deployment plan",
+      "doctor and install dry-run left the managed root absent and did not launch Codex",
+      "the official package identity did not change during the checks"
+    ],
+    "does_not_prove": [
+      "a live install, start, injection, native-control smoke test, restore, uninstall, or purge",
+      "runtime DOM compatibility with Codex 26.715.8383.0",
+      "macOS compatibility",
+      "stable or universal real-device certification"
+    ]
+  }
+}

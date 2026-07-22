@@ -37,8 +37,9 @@
 本轮在开发机上只执行真实 `doctor`、真实包的只读静态检查和 `install --dry-run --no-launch`；没有安装、启动或注入皮肤。
 
 - 开发机上的 Microsoft Store 包在已记录的 `26.715.7063.0` dry-run 后自动更新为 `OpenAI.Codex_26.715.8383.0_x64__2p2nqsd0c76g0`；AUMID 仍为 `OpenAI.Codex_2p2nqsd0c76g0!App`，Store 类型与包状态均为 `Store / Ok`。
-- 当前 `26.715.8383.0` 的带摘要只读 `app.asar` 合同已保存；它不包含 `doctor`、安装或运行时结论。当前候选实现的精确 commit 还需要在代码冻结后另存一份真实 `doctor` 与零写入 dry-run 记录，不能从旧输出反推。
-- 当前默认端口 `127.0.0.1:9229` 已有非 Codex listener。隔离 fixture 已证明修正后的双平台 `doctor` 会把 `untrusted` 作为必需失败并阻止继续，而只有经 OS listener 检查证明为 `absent` 的端口才是正常的可选 pre-start 状态；本段在候选 commit 证据落盘前不冒充真实包验收。
+- 当前 `26.715.8383.0` 的带摘要只读 `app.asar` 合同已保存；它不包含安装或运行时结论。冻结实现 commit `d5f992428a159f8f2fc6f05c65ae78799fe36b4d` 已在同一官方包上完成真实 `doctor` 与零写入 dry-run，脱敏结构化记录见 [`evidence/windows-d5f9924-doctor-dry-run.json`](evidence/windows-d5f9924-doctor-dry-run.json)。
+- 当前默认端口 `127.0.0.1:9229` 已有非 Codex listener，因此候选实测没有使用或接管该端口；它先由 OS 分配并释放 `127.0.0.1:64490`，确认 listener 缺席后再完成 `doctor` 与 dry-run，执行后再次确认 listener 缺席。隔离 fixture 另已证明双平台 `doctor` 会把 `untrusted` 作为必需失败并阻止继续。
+- 在冻结实现 commit `d5f992428a159f8f2fc6f05c65ae78799fe36b4d` 上执行真实 `doctor --port 64490`，exit 0，官方 Store 包、版本、架构、PowerShell、可执行入口和 loopback-only 约束均通过；未安装受管 release 与 CDP `absent` 都按 pre-start 可选状态报告。随后执行真实 `install --dry-run --no-launch --port 64490`，返回 `ok=true`、`dry_run=true`、`launched=false`、`app_verified=true`、`file_count=19`，计划 tree SHA-256 为 `83bfbf4294a6978ebf5243682336d135ac6e6550ab9f5050552595b6fd91d126`。受管根在前后均不存在，官方包 PFN 前后未变化。
 - 在发布 commit `509d5064cc10e3ed3986160b63eb32f5fa2414b9` 上重新执行真实 `install --dry-run --no-launch`，返回 `ok=true`、`dry_run=true`、`launched=false`、`app_verified=true`、`file_count=19`，计划 tree SHA-256 为 `d3ec83d8f4ac2c4aff9deee8ad7806227b1b53bddd2e65552bc41f401879759f`。应用版本仍为 `26.715.7063.0`，因尚无启用后的真实 DOM smoke，`version_certified=false` 是正确结果。脱敏结构化记录见 [`evidence/windows-509d506-dry-run.json`](evidence/windows-509d506-dry-run.json)。
 - 同一 commit 通过 `git archive --format=tar --prefix=Codex-skin-509d506/` 生成 3,665,920 字节源码归档，SHA-256 为 `DCE0218B1BC3A809139297B3D849A8E8E2F1B4678C170E99D2BD980FCB3720C4`；归档保留在开发机临时目录，不进入仓库。该摘要只绑定 `509d506` 的源码，不替代运行时 payload 摘要或平台实机证据。
 - 受管根 `%LOCALAPPDATA%\CodexQQSkin` 在上述 `509d506` dry-run 前后都不存在，且输出 `launched=false`，证明该次检查没有部署 release、launcher、状态或日志，也没有启动或注入 Codex。
@@ -46,7 +47,7 @@
 
 ## 尚未替代的真实平台证据
 
-Windows 安装器已在隔离 fixture 中执行完整生命周期；当前机器只有 `509d506` + `26.715.7063.0` 的真实零写入 dry-run、当前 `26.715.8383.0` 的只读包检查，以及尚待绑定冻结 commit 的候选诊断，没有执行真实 `install`、`verify`、`start`、CDP 注入、`restore`、`uninstall` 或 `purge`。自动更新本身不是更新后的 start/原生控件/restore 回归。现有 Windows 实机证据仍不证明皮肤已成功套用或所有原生功能可用。
+Windows 安装器已在隔离 fixture 中执行完整生命周期；当前机器另有冻结实现 commit `d5f9924` + 官方包 `26.715.8383.0` 的真实 `doctor`、只读包检查和零写入 dry-run，但没有执行真实 `install`、`verify`、`start`、CDP 注入、`restore`、`uninstall` 或 `purge`。这些证据仍不证明皮肤已在真实 Codex 上成功套用或所有原生功能可用。
 
 macOS 脚本已通过 Bash 语法、18 文件最小清单的静态契约和完整隔离生命周期 fixture；该 fixture 只返回整体 exit 0，不虚构逐条计数。当前版本仍未在真实 macOS 14+、真实窗口 traffic lights 与官方 `ChatGPT.app` 或 `Codex.app` 上执行生命周期或原生功能 smoke test；两个候选同时存在时脚本会拒绝猜测并要求 `--app-bundle PATH`。因此，首次 Mac 安装必须先运行：
 
