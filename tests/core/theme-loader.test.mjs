@@ -44,7 +44,14 @@ test("rejects lexical traversal before reading an entrypoint", async (t) => {
   const parent = await fs.mkdtemp(
     path.join(tempRoot() || os.tmpdir(), "codex-skin-theme-"),
   );
-  t.after(() => fs.rm(parent, { recursive: true, force: true }));
+  t.after(() =>
+    fs.rm(parent, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 50,
+    }),
+  );
   const directory = path.join(parent, "theme");
   await fs.mkdir(directory);
   await fs.writeFile(path.join(parent, "outside.css"), "body{}");
@@ -122,7 +129,14 @@ async function makeTheme(t) {
   const directory = await fs.mkdtemp(
     path.join(tempRoot() || os.tmpdir(), "codex-skin-theme-"),
   );
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  t.after(() =>
+    fs.rm(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 50,
+    }),
+  );
   await fs.writeFile(
     path.join(directory, "theme.json"),
     JSON.stringify(manifest()),

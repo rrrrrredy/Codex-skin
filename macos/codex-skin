@@ -277,7 +277,7 @@ DIGEST="${RELEASE##*/}"
 [[ ! -L "$ENGINE_ROOT/releases" && ! -L "$RELEASE" ]] || { echo 'Managed release path must not be a symbolic link.' >&2; exit 1; }
 MANIFEST="$RELEASE/deployment-manifest.tsv"
 [[ -f "$MANIFEST" && ! -L "$MANIFEST" ]] || { echo 'Managed manifest is missing.' >&2; exit 1; }
-hash_file() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print tolower($1)}'; else sha256sum "$1" | awk '{print tolower($1)}'; fi; }
+hash_file() { local OUTPUT; if command -v sha256sum >/dev/null 2>&1; then OUTPUT="$(sha256sum "$1")" || return; elif command -v shasum >/dev/null 2>&1; then OUTPUT="$(shasum -a 256 "$1")" || return; else return 127; fi; printf '%s' "${OUTPUT%%[[:space:]]*}"; }
 file_bytes() { if stat -f '%z' "$1" >/dev/null 2>&1; then stat -f '%z' "$1"; else stat -c '%s' "$1"; fi; }
 [[ "$(hash_file "$MANIFEST")" == "$DIGEST" ]] || { echo 'Managed tree digest mismatch.' >&2; exit 1; }
 SYMLINKS="$(find "$RELEASE" -type l -print | sed -n '1p')" || { echo 'Cannot inspect managed release.' >&2; exit 1; }
@@ -341,26 +341,38 @@ assert_owned_directory() {
 }
 
 sha256_file() {
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print tolower($1)}'
-  elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print tolower($1)}'
+  local output
+  if command -v sha256sum >/dev/null 2>&1; then
+    output="$(sha256sum "$1")" || return
+  elif command -v shasum >/dev/null 2>&1; then
+    output="$(shasum -a 256 "$1")" || return
   else
     return 127
   fi
+  printf '%s' "${output%%[[:space:]]*}"
 }
 
 sha256_text() {
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 | awk '{print tolower($1)}'
-  elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum | awk '{print tolower($1)}'
+  local output
+  if command -v sha256sum >/dev/null 2>&1; then
+    output="$(sha256sum)" || return
+  elif command -v shasum >/dev/null 2>&1; then
+    output="$(shasum -a 256)" || return
   else
     return 127
   fi
+  printf '%s' "${output%%[[:space:]]*}"
 }
 
 file_size() {
+  if (( PLATFORM_TEST_MODE == 1 )) && [[ -n "${CODEX_SKIN_TEST_STAT_STYLE:-}" ]]; then
+    case "$CODEX_SKIN_TEST_STAT_STYLE" in
+      bsd) stat -f '%z' "$1" ;;
+      gnu) stat -c '%s' "$1" ;;
+      *) die "fixture_restricted" "Fixture stat style seam is invalid" ;;
+    esac
+    return
+  fi
   if stat -f '%z' "$1" >/dev/null 2>&1; then
     stat -f '%z' "$1"
   else
@@ -389,6 +401,7 @@ RUNTIME_FILES=(
   themes/qq-2006/assets/developer-avatar.png
 )
 
+FIXTURE_SOURCE_TREE_VERIFIED=0
 assert_runtime_source_file() {
   local rel="$1" full parent
   case "$rel" in
@@ -399,6 +412,9 @@ assert_runtime_source_file() {
   fi
   full="$SOURCE_ROOT/$rel"
   [[ -f "$full" && ! -L "$full" ]] || die "source_missing" "Required source file is missing or unsafe: $rel"
+  if (( PLATFORM_TEST_MODE == 1 && FIXTURE_SOURCE_TREE_VERIFIED == 1 )); then
+    case "$full/" in "$PLATFORM_TEST_SCRATCH_ROOT/"*) return 0 ;; *) die "fixture_restricted" "Fixture managed source file escaped the scratch root" ;; esac
+  fi
   parent="$(cd "$(dirname "$full")" && pwd -P)" || die "unsafe_path" "Cannot resolve required source file parent: $rel"
   case "$parent/" in
     "$SOURCE_ROOT/"*) ;;
@@ -408,20 +424,23 @@ assert_runtime_source_file() {
 
 assert_source_layout() {
   [[ -d "$SOURCE_ROOT" ]] || die "source_missing" "Source root does not exist: $SOURCE_ROOT"
-  local rel
+  local rel source_symlink=""
+  if (( PLATFORM_TEST_MODE == 1 )); then
+    source_symlink="$(find "$SOURCE_ROOT" -type l -print -quit 2>/dev/null)" || die "unsafe_path" "Fixture source tree could not be inspected for symbolic links"
+    [[ -z "$source_symlink" ]] || die "unsafe_path" "Fixture source tree must not contain symbolic links"
+    FIXTURE_SOURCE_TREE_VERIFIED=1
+  fi
   for rel in "${RUNTIME_FILES[@]}"; do
     assert_runtime_source_file "$rel"
   done
 }
 
-SOURCE_LIST=""
-SOURCE_MANIFEST=""
+SOURCE_MANIFEST_CONTENT=""
 TREE_SHA256=""
 FILE_COUNT=0
 
 cleanup_source_index() {
-  if [[ -n "$SOURCE_LIST" && -f "$SOURCE_LIST" ]]; then rm -f "$SOURCE_LIST"; fi
-  if [[ -n "$SOURCE_MANIFEST" && -f "$SOURCE_MANIFEST" ]]; then rm -f "$SOURCE_MANIFEST"; fi
+  SOURCE_MANIFEST_CONTENT=""
   return 0
 }
 
@@ -467,13 +486,8 @@ acquire_lifecycle_lock() {
 }
 
 build_source_index() {
-  local scratch rel full hash size
-  scratch="${CODEX_SKIN_SCRATCH_ROOT:-${TMPDIR:-/tmp}}"
-  mkdir -p "$scratch"
-  SOURCE_LIST="$(mktemp "$scratch/codex-qq-skin-files.XXXXXX")"
-  SOURCE_MANIFEST="$(mktemp "$scratch/codex-qq-skin-manifest.XXXXXX")"
-  printf '%s\n' "${RUNTIME_FILES[@]}" | LC_ALL=C sort > "$SOURCE_LIST"
-  : > "$SOURCE_MANIFEST"
+  local rel full hash size entry
+  SOURCE_MANIFEST_CONTENT=""
   FILE_COUNT=0
   while IFS= read -r rel || [[ -n "$rel" ]]; do
     [[ -n "$rel" ]] || continue
@@ -481,19 +495,30 @@ build_source_index() {
     full="$SOURCE_ROOT/$rel"
     hash="$(sha256_file "$full")" || die "missing_tool" "Neither shasum nor sha256sum is available"
     size="$(file_size "$full")"
-    printf '%s\t%s\t%s\n' "$hash" "$size" "$rel" >> "$SOURCE_MANIFEST"
+    entry="$(printf '%s\t%s\t%s' "$hash" "$size" "$rel")"
+    if [[ -n "$SOURCE_MANIFEST_CONTENT" ]]; then
+      SOURCE_MANIFEST_CONTENT+=$'\n'
+    fi
+    SOURCE_MANIFEST_CONTENT+="$entry"
     FILE_COUNT=$((FILE_COUNT + 1))
-  done < "$SOURCE_LIST"
-  TREE_SHA256="$(sha256_file "$SOURCE_MANIFEST")" || die "missing_tool" "Cannot hash the deployment manifest"
+  done < <(printf '%s\n' "${RUNTIME_FILES[@]}" | LC_ALL=C sort)
+  TREE_SHA256="$(printf '%s\n' "$SOURCE_MANIFEST_CONTENT" | sha256_text)" || die "missing_tool" "Cannot hash the deployment manifest"
 }
 
 verify_release() {
   local release="$1"
   local expected="${2-}"
-  local manifest hash size rel candidate actual actual_size count=0 actual_count symlink_count expected_paths actual_paths
+  local manifest hash size rel candidate actual actual_size count=0 actual_count symlink_path expected_paths actual_paths physical_releases physical_release
   VERIFY_ERROR=""
+  [[ -d "$RELEASES_ROOT" && ! -L "$RELEASES_ROOT" ]] || { VERIFY_ERROR="Managed releases root is missing or redirected"; return 1; }
+  [[ -d "$release" && ! -L "$release" ]] || { VERIFY_ERROR="Managed release is missing or redirected"; return 1; }
+  physical_releases="$(cd "$RELEASES_ROOT" && pwd -P)" || { VERIFY_ERROR="Managed releases root could not be resolved"; return 1; }
+  physical_release="$(cd "$release" && pwd -P)" || { VERIFY_ERROR="Managed release could not be resolved"; return 1; }
+  case "$physical_release/" in "$physical_releases/"*) ;; *) VERIFY_ERROR="Managed release escapes the physical releases root"; return 1 ;; esac
+  symlink_path="$(find "$release" -type l -print -quit)" || { VERIFY_ERROR="Managed release symbolic links could not be inspected"; return 1; }
+  [[ -z "$symlink_path" ]] || { VERIFY_ERROR="Unexpected symbolic link in release"; return 1; }
   manifest="$release/deployment-manifest.tsv"
-  if [[ ! -f "$manifest" ]]; then VERIFY_ERROR="deployment-manifest.tsv is missing"; return 1; fi
+  if [[ ! -f "$manifest" || -L "$manifest" ]]; then VERIFY_ERROR="deployment-manifest.tsv is missing or redirected"; return 1; fi
   while IFS=$'\t' read -r hash size rel || [[ -n "${hash}${size}${rel}" ]]; do
     [[ -n "$rel" ]] || { VERIFY_ERROR="Malformed deployment manifest entry"; return 1; }
     if [[ "$rel" == /* || "$rel" == ".." || "$rel" == ../* || "$rel" == */../* || "$rel" == './'* || "$rel" == *'/./'* || "$rel" == *'//'* || "$rel" == */'.' ]]; then
@@ -512,8 +537,6 @@ verify_release() {
   [[ "$expected_paths" == "$actual_paths" ]] || { VERIFY_ERROR="Manifest paths do not exactly match release files"; return 1; }
   actual_count="$(find "$release" -type f -print | wc -l | tr -d '[:space:]')"
   [[ "$actual_count" == "$((count + 1))" ]] || { VERIFY_ERROR="Unexpected unmanaged file in release"; return 1; }
-  symlink_count="$(find "$release" -type l -print | wc -l | tr -d '[:space:]')"
-  [[ "$symlink_count" == "0" ]] || { VERIFY_ERROR="Unexpected symbolic link in release"; return 1; }
   local tree
   tree="$(sha256_file "$manifest")" || { VERIFY_ERROR="Cannot hash deployment manifest"; return 1; }
   if [[ -n "$expected" && "$tree" != "$expected" ]]; then VERIFY_ERROR="Tree digest differs from install state"; return 1; fi
@@ -544,8 +567,8 @@ copy_release_atomically() {
       rm -rf "$staging"
       die "copy_failed" "Source changed or copy verification failed: $rel"
     fi
-  done < "$SOURCE_MANIFEST"
-  cp "$SOURCE_MANIFEST" "$staging/deployment-manifest.tsv"
+  done < <(printf '%s\n' "$SOURCE_MANIFEST_CONTENT")
+  printf '%s\n' "$SOURCE_MANIFEST_CONTENT" > "$staging/deployment-manifest.tsv"
   if ! verify_release "$staging" "$TREE_SHA256"; then
     rm -rf "$staging"
     die "copy_failed" "Staged release failed verification: $VERIFY_ERROR"
@@ -563,6 +586,13 @@ write_install_state() {
   if [[ -n "$release" ]]; then write_atomic "$ACTIVE_RELEASE_FILE" "${release}"$'\n'; elif [[ -f "$ACTIVE_RELEASE_FILE" ]]; then rm -f "$ACTIVE_RELEASE_FILE"; fi
   write_atomic "$ACTIVE_PORT_FILE" "${port}"$'\n'
   write_atomic "$ENGINE_ROOT_FILE" "${ENGINE_ROOT}"$'\n'
+}
+
+write_inactive_session_tombstone() {
+  local now content
+  now="$(date -u '+%Y-%m-%dT%H:%M:%S.000Z')"
+  content="$(printf '{\"schemaVersion\":1,\"sessionId\":\"00000000-0000-4000-8000-000000000000\",\"command\":\"remove\",\"state\":\"removed\",\"platform\":\"darwin\",\"port\":%s,\"target\":null,\"theme\":null,\"injection\":null,\"error\":null,\"createdAt\":%s,\"updatedAt\":%s}' "$PORT" "$(json_quote "$now")" "$(json_quote "$now")")"
+  write_atomic "$SESSION_STATE" "$content"
 }
 
 load_saved_port() {
@@ -588,67 +618,258 @@ load_saved_app_bundle() {
 }
 
 SESSION_CHECK_ERROR=""
-session_may_be_applied() {
-  local state saved_port injection_object=0 injection_null=0
+SESSION_STATE_CLASS="unknown"
+classify_session_state() {
+  local state="" saved_port="" port_json="" injection_json="" injection_object=0 injection_null=0
   SESSION_CHECK_ERROR=""
-  [[ -e "$SESSION_STATE" || -L "$SESSION_STATE" ]] || return 1
+  SESSION_STATE_CLASS="unknown"
+  [[ -e "$SESSION_STATE" || -L "$SESSION_STATE" ]] || return 0
   [[ -f "$SESSION_STATE" && ! -L "$SESSION_STATE" ]] || { SESSION_CHECK_ERROR="Session state path is unsafe: $SESSION_STATE"; return 2; }
   if (( PLATFORM_TEST_MODE == 0 )); then
     /usr/bin/plutil -lint "$SESSION_STATE" >/dev/null 2>&1 || { SESSION_CHECK_ERROR="Session state is invalid JSON: $SESSION_STATE"; return 2; }
     state="$(/usr/bin/plutil -extract state raw -o - "$SESSION_STATE" 2>/dev/null || true)"
     saved_port="$(/usr/bin/plutil -extract port raw -o - "$SESSION_STATE" 2>/dev/null || true)"
+    port_json="$(/usr/bin/plutil -extract port json -o - "$SESSION_STATE" 2>/dev/null || true)"
+    injection_json="$(/usr/bin/plutil -extract injection json -o - "$SESSION_STATE" 2>/dev/null || true)"
+    [[ "$port_json" =~ ^[0-9]+$ ]] || { SESSION_CHECK_ERROR="Session state port must be an integer: $SESSION_STATE"; return 2; }
+    if [[ "$injection_json" == 'null' ]]; then
+      injection_null=1
+    elif [[ "$injection_json" == \{*\} ]]; then
+      injection_object=1
+    fi
   else
     state="$(/usr/bin/sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SESSION_STATE" | /usr/bin/head -n 1)"
     saved_port="$(/usr/bin/sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$SESSION_STATE" | /usr/bin/head -n 1)"
+    if grep -Eq '"injection"[[:space:]]*:[[:space:]]*\{' "$SESSION_STATE"; then injection_object=1; fi
+    if grep -Eq '"injection"[[:space:]]*:[[:space:]]*null' "$SESSION_STATE"; then injection_null=1; fi
   fi
-  if grep -Eq '"injection"[[:space:]]*:[[:space:]]*\{' "$SESSION_STATE"; then injection_object=1; fi
-  if grep -Eq '"injection"[[:space:]]*:[[:space:]]*null' "$SESSION_STATE"; then injection_null=1; fi
+  [[ "$saved_port" =~ ^[0-9]+$ ]] && (( saved_port >= 1024 && saved_port <= 65535 )) || { SESSION_CHECK_ERROR="Session state is missing a valid port: $SESSION_STATE"; return 2; }
+  [[ "$saved_port" == "$PORT" ]] || { SESSION_CHECK_ERROR="Saved session belongs to CDP port $saved_port, not $PORT"; return 2; }
+  case "$state" in applied|removed|idle|discovering|connected|error) ;; *) SESSION_CHECK_ERROR="Session state is missing or has an unknown lifecycle value: $SESSION_STATE"; return 2 ;; esac
   if [[ "$state" == 'applied' ]] || (( injection_object == 1 )); then
-    [[ "$saved_port" =~ ^[0-9]+$ && "$saved_port" == "$PORT" ]] || { SESSION_CHECK_ERROR="Saved injection belongs to CDP port ${saved_port:-unknown}, not $PORT"; return 2; }
+    SESSION_STATE_CLASS="active"
     return 0
   fi
-  case "$state" in idle|discovering|connected|removed|error) ;; *) SESSION_CHECK_ERROR="Session state is missing or has an unknown lifecycle value: $SESSION_STATE"; return 2 ;; esac
-  [[ "$saved_port" =~ ^[0-9]+$ ]] || { SESSION_CHECK_ERROR="Session state is missing a valid port: $SESSION_STATE"; return 2; }
-  (( injection_null == 1 && injection_object == 0 )) || { SESSION_CHECK_ERROR="Session state does not prove that injection metadata is inactive: $SESSION_STATE"; return 2; }
-  return 1
+  if [[ "$state" == 'removed' ]] && (( injection_null == 1 && injection_object == 0 )); then
+    SESSION_STATE_CLASS="explicitly_inactive"
+  else
+    SESSION_STATE_CLASS="unknown"
+  fi
+  return 0
 }
 
 INSTALL_STATE_CHECK_ERROR=""
-install_state_may_be_enabled() {
-  local enabled="" enabled_true=0 enabled_false=0
-  INSTALL_STATE_CHECK_ERROR=""
-  [[ -e "$INSTALL_STATE" || -L "$INSTALL_STATE" ]] || return 1
-  [[ -f "$INSTALL_STATE" && ! -L "$INSTALL_STATE" ]] || { INSTALL_STATE_CHECK_ERROR="Install state path is unsafe: $INSTALL_STATE"; return 2; }
-  if (( PLATFORM_TEST_MODE == 0 )); then
-    /usr/bin/plutil -lint "$INSTALL_STATE" >/dev/null 2>&1 || { INSTALL_STATE_CHECK_ERROR="Install state is invalid JSON: $INSTALL_STATE"; return 2; }
-    enabled="$(/usr/bin/plutil -extract enabled raw -o - "$INSTALL_STATE" 2>/dev/null || true)"
+INSTALL_STATE_SCHEMA_VERSION=""
+INSTALL_STATE_PRODUCT=""
+INSTALL_STATE_INSTALLED=""
+INSTALL_STATE_ENABLED=""
+INSTALL_STATE_RELEASE_PATH=""
+INSTALL_STATE_TREE_SHA256=""
+INSTALL_STATE_PORT=""
+
+install_state_key_count() {
+  local key="$1" matches
+  matches="$(grep -Eo "\"${key}\"[[:space:]]*:" "$INSTALL_STATE" 2>/dev/null || true)"
+  if [[ -z "$matches" ]]; then
+    printf '0'
   else
-    if grep -Eq '"enabled"[[:space:]]*:[[:space:]]*true' "$INSTALL_STATE"; then enabled_true=1; fi
-    if grep -Eq '"enabled"[[:space:]]*:[[:space:]]*false' "$INSTALL_STATE"; then enabled_false=1; fi
-    if (( enabled_true == 1 && enabled_false == 0 )); then
-      enabled='true'
-    elif (( enabled_false == 1 && enabled_true == 0 )); then
-      enabled='false'
-    fi
+    printf '%s\n' "$matches" | wc -l | tr -d '[:space:]'
   fi
-  case "$enabled" in
-    true) return 0 ;;
-    false) return 1 ;;
-    *) INSTALL_STATE_CHECK_ERROR="Install state does not contain one unambiguous enabled boolean: $INSTALL_STATE"; return 2 ;;
-  esac
 }
 
-read_active_release() {
-  local release="" digest
-  if [[ -f "$ACTIVE_RELEASE_FILE" ]]; then
-    IFS= read -r release < "$ACTIVE_RELEASE_FILE" || true
+read_install_state_flags() {
+  local key count schema_json="" product_json="" installed_json="" enabled_json="" release_json="" tree_json="" port_json=""
+  local schema="" product="" installed="" enabled="" release_path="" tree_sha256="" state_port=""
+  INSTALL_STATE_CHECK_ERROR=""
+  INSTALL_STATE_SCHEMA_VERSION=""
+  INSTALL_STATE_PRODUCT=""
+  INSTALL_STATE_INSTALLED=""
+  INSTALL_STATE_ENABLED=""
+  INSTALL_STATE_RELEASE_PATH=""
+  INSTALL_STATE_TREE_SHA256=""
+  INSTALL_STATE_PORT=""
+  [[ -e "$INSTALL_STATE" || -L "$INSTALL_STATE" ]] || return 1
+  [[ -f "$INSTALL_STATE" && ! -L "$INSTALL_STATE" ]] || { INSTALL_STATE_CHECK_ERROR="Install state path is unsafe: $INSTALL_STATE"; return 2; }
+  for key in schema_version product installed enabled release_path tree_sha256 port; do
+    count="$(install_state_key_count "$key")"
+    [[ "$count" == '1' ]] || { INSTALL_STATE_CHECK_ERROR="Install state must contain exactly one $key field: $INSTALL_STATE"; return 2; }
+  done
+  if (( PLATFORM_TEST_MODE == 0 )); then
+    /usr/bin/plutil -lint "$INSTALL_STATE" >/dev/null 2>&1 || { INSTALL_STATE_CHECK_ERROR="Install state is invalid JSON: $INSTALL_STATE"; return 2; }
+    schema_json="$(/usr/bin/plutil -extract schema_version json -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    product_json="$(/usr/bin/plutil -extract product json -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    installed_json="$(/usr/bin/plutil -extract installed json -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    enabled_json="$(/usr/bin/plutil -extract enabled json -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    release_json="$(/usr/bin/plutil -extract release_path json -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    tree_json="$(/usr/bin/plutil -extract tree_sha256 json -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    port_json="$(/usr/bin/plutil -extract port json -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    schema="$(/usr/bin/plutil -extract schema_version raw -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    product="$(/usr/bin/plutil -extract product raw -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    installed="$(/usr/bin/plutil -extract installed raw -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    enabled="$(/usr/bin/plutil -extract enabled raw -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    release_path="$(/usr/bin/plutil -extract release_path raw -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    tree_sha256="$(/usr/bin/plutil -extract tree_sha256 raw -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    state_port="$(/usr/bin/plutil -extract port raw -o - "$INSTALL_STATE" 2>/dev/null || true)"
+    [[ "$schema_json" == '1' ]] || { INSTALL_STATE_CHECK_ERROR="Install state schema_version must be the integer 1: $INSTALL_STATE"; return 2; }
+    [[ "$product_json" == '"CodexQQSkin"' ]] || { INSTALL_STATE_CHECK_ERROR="Install state product must be the string CodexQQSkin: $INSTALL_STATE"; return 2; }
+    case "$installed_json" in true|false) ;; *) INSTALL_STATE_CHECK_ERROR="Install state installed must be a boolean: $INSTALL_STATE"; return 2 ;; esac
+    case "$enabled_json" in true|false) ;; *) INSTALL_STATE_CHECK_ERROR="Install state enabled must be a boolean: $INSTALL_STATE"; return 2 ;; esac
+    [[ "$release_json" == \"*\" ]] || { INSTALL_STATE_CHECK_ERROR="Install state release_path must be a string: $INSTALL_STATE"; return 2; }
+    [[ "$tree_json" == \"*\" ]] || { INSTALL_STATE_CHECK_ERROR="Install state tree_sha256 must be a string: $INSTALL_STATE"; return 2; }
+    [[ "$port_json" =~ ^[0-9]+$ ]] || { INSTALL_STATE_CHECK_ERROR="Install state port must be an integer: $INSTALL_STATE"; return 2; }
+  else
+    schema="$(sed -nE 's/.*"schema_version"[[:space:]]*:[[:space:]]*([0-9]+)[[:space:]]*[,}].*/\1/p' "$INSTALL_STATE")"
+    product="$(sed -nE 's/.*"product"[[:space:]]*:[[:space:]]*"([^"\\]*)"[[:space:]]*[,}].*/\1/p' "$INSTALL_STATE")"
+    installed="$(sed -nE 's/.*"installed"[[:space:]]*:[[:space:]]*(true|false)[[:space:]]*[,}].*/\1/p' "$INSTALL_STATE")"
+    enabled="$(sed -nE 's/.*"enabled"[[:space:]]*:[[:space:]]*(true|false)[[:space:]]*[,}].*/\1/p' "$INSTALL_STATE")"
+    release_path="$(sed -nE 's/.*"release_path"[[:space:]]*:[[:space:]]*"([^"\\]*)"[[:space:]]*[,}].*/\1/p' "$INSTALL_STATE")"
+    tree_sha256="$(sed -nE 's/.*"tree_sha256"[[:space:]]*:[[:space:]]*"([^"\\]*)"[[:space:]]*[,}].*/\1/p' "$INSTALL_STATE")"
+    state_port="$(sed -nE 's/.*"port"[[:space:]]*:[[:space:]]*([0-9]+)[[:space:]]*[,}].*/\1/p' "$INSTALL_STATE")"
   fi
-  [[ -n "$release" ]] || return 1
-  case "$release" in "$RELEASES_ROOT"/*) ;; *) return 2 ;; esac
+  [[ "$schema" == '1' ]] || { INSTALL_STATE_CHECK_ERROR="Install state schema_version must be the integer 1: $INSTALL_STATE"; return 2; }
+  [[ "$product" == "$PRODUCT_NAME" ]] || { INSTALL_STATE_CHECK_ERROR="Install state product must be the string $PRODUCT_NAME: $INSTALL_STATE"; return 2; }
+  case "$installed" in true|false) ;; *) INSTALL_STATE_CHECK_ERROR="Install state does not contain one unambiguous installed boolean: $INSTALL_STATE"; return 2 ;; esac
+  case "$enabled" in true|false) ;; *) INSTALL_STATE_CHECK_ERROR="Install state does not contain one unambiguous enabled boolean: $INSTALL_STATE"; return 2 ;; esac
+  [[ "$state_port" =~ ^[0-9]+$ ]] && (( state_port >= 1024 && state_port <= 65535 )) || { INSTALL_STATE_CHECK_ERROR="Install state port must be an integer between 1024 and 65535: $INSTALL_STATE"; return 2; }
+  if [[ "$installed" == 'true' ]]; then
+    [[ -n "$release_path" ]] || { INSTALL_STATE_CHECK_ERROR="Installed state requires a non-empty release_path: $INSTALL_STATE"; return 2; }
+    [[ "$tree_sha256" =~ ^[0-9a-f]{64}$ ]] || { INSTALL_STATE_CHECK_ERROR="Installed state requires a lowercase SHA-256 tree_sha256: $INSTALL_STATE"; return 2; }
+  else
+    [[ "$enabled" == 'false' ]] || { INSTALL_STATE_CHECK_ERROR="Uninstalled state cannot be enabled: $INSTALL_STATE"; return 2; }
+    [[ -z "$release_path" && -z "$tree_sha256" ]] || { INSTALL_STATE_CHECK_ERROR="Uninstalled state must not retain release_path or tree_sha256: $INSTALL_STATE"; return 2; }
+  fi
+  INSTALL_STATE_SCHEMA_VERSION="$schema"
+  INSTALL_STATE_PRODUCT="$product"
+  INSTALL_STATE_INSTALLED="$installed"
+  INSTALL_STATE_ENABLED="$enabled"
+  INSTALL_STATE_RELEASE_PATH="$release_path"
+  INSTALL_STATE_TREE_SHA256="$tree_sha256"
+  INSTALL_STATE_PORT="$state_port"
+  return 0
+}
+
+install_state_may_be_enabled() {
+  local state_status
+  if read_install_state_flags; then
+    [[ "$INSTALL_STATE_ENABLED" == 'true' ]]
+    return
+  else
+    state_status=$?
+    return "$state_status"
+  fi
+}
+
+ACTIVE_RELEASE_STATE_ERROR=""
+active_release_state_is_consistent() {
+  local release="$1" state_status active_port pointer_release
+  ACTIVE_RELEASE_STATE_ERROR=""
+  if read_install_state_flags; then
+    if [[ "$INSTALL_STATE_INSTALLED" != 'true' ]]; then
+      ACTIVE_RELEASE_STATE_ERROR="An active release pointer exists, but install state is not installed"
+      return 1
+    fi
+  else
+    state_status=$?
+    if (( state_status == 1 )); then
+      ACTIVE_RELEASE_STATE_ERROR="An active release pointer exists without install state"
+    else
+      ACTIVE_RELEASE_STATE_ERROR="${INSTALL_STATE_CHECK_ERROR:-Install state is invalid}"
+    fi
+    return 1
+  fi
+  [[ "$INSTALL_STATE_RELEASE_PATH" == "$release" ]] || { ACTIVE_RELEASE_STATE_ERROR="Install state release_path does not match the active release pointer"; return 1; }
+  [[ "$INSTALL_STATE_TREE_SHA256" == "${release##*/}" ]] || { ACTIVE_RELEASE_STATE_ERROR="Install state tree_sha256 does not match the active release digest"; return 1; }
+  if read_active_port; then
+    active_port="$ACTIVE_PORT_VALUE"
+  else
+    ACTIVE_RELEASE_STATE_ERROR="${ACTIVE_PORT_ERROR:-Active port pointer is invalid or missing}"
+    return 1
+  fi
+  [[ "$INSTALL_STATE_PORT" == "$active_port" ]] || { ACTIVE_RELEASE_STATE_ERROR="Install state port does not match the active port pointer"; return 1; }
+  [[ "$PORT" == "$active_port" ]] || { ACTIVE_RELEASE_STATE_ERROR="Requested port $PORT does not match the installed active port $active_port"; return 1; }
+  if pointer_release="$(read_active_release)"; then
+    [[ "$pointer_release" == "$release" ]] || { ACTIVE_RELEASE_STATE_ERROR="Active release pointer changed during validation"; return 1; }
+  else
+    ACTIVE_RELEASE_STATE_ERROR="${ACTIVE_RELEASE_ERROR:-Active release pointer changed or became invalid during validation}"
+    return 1
+  fi
+  return 0
+}
+
+ACTIVE_RELEASE_ERROR=""
+read_active_release() {
+  local release="" digest line_count
+  ACTIVE_RELEASE_ERROR=""
+  [[ -e "$ACTIVE_RELEASE_FILE" || -L "$ACTIVE_RELEASE_FILE" ]] || return 1
+  [[ -f "$ACTIVE_RELEASE_FILE" && ! -L "$ACTIVE_RELEASE_FILE" ]] || { ACTIVE_RELEASE_ERROR="Active release pointer is unsafe"; return 2; }
+  line_count="$(wc -l < "$ACTIVE_RELEASE_FILE" | tr -d '[:space:]')"
+  [[ "$line_count" == '1' ]] || { ACTIVE_RELEASE_ERROR="Active release pointer must contain exactly one newline-terminated value"; return 2; }
+  IFS= read -r release < "$ACTIVE_RELEASE_FILE" || true
+  [[ -n "$release" ]] || { ACTIVE_RELEASE_ERROR="Active release pointer is empty"; return 2; }
+  case "$release" in "$RELEASES_ROOT"/*) ;; *) ACTIVE_RELEASE_ERROR="Active release pointer escapes the managed releases root"; return 2 ;; esac
   digest="${release#"$RELEASES_ROOT"/}"
-  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 2
-  [[ "$release" == "$RELEASES_ROOT/$digest" ]] || return 2
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { ACTIVE_RELEASE_ERROR="Active release pointer does not contain a valid tree digest"; return 2; }
+  [[ "$release" == "$RELEASES_ROOT/$digest" ]] || { ACTIVE_RELEASE_ERROR="Active release pointer is not canonical"; return 2; }
   printf '%s' "$release"
+}
+
+ACTIVE_PORT_ERROR=""
+ACTIVE_PORT_VALUE=""
+read_active_port() {
+  local active_port="" line_count
+  ACTIVE_PORT_ERROR=""
+  ACTIVE_PORT_VALUE=""
+  [[ -e "$ACTIVE_PORT_FILE" || -L "$ACTIVE_PORT_FILE" ]] || { ACTIVE_PORT_ERROR="Active port pointer is missing"; return 1; }
+  [[ -f "$ACTIVE_PORT_FILE" && ! -L "$ACTIVE_PORT_FILE" ]] || { ACTIVE_PORT_ERROR="Active port pointer is unsafe"; return 2; }
+  line_count="$(wc -l < "$ACTIVE_PORT_FILE" | tr -d '[:space:]')"
+  [[ "$line_count" == '1' ]] || { ACTIVE_PORT_ERROR="Active port pointer must contain exactly one newline-terminated value"; return 2; }
+  IFS= read -r active_port < "$ACTIVE_PORT_FILE" || true
+  [[ "$active_port" =~ ^[0-9]+$ ]] && (( active_port >= 1024 && active_port <= 65535 )) || { ACTIVE_PORT_ERROR="Active port pointer is outside 1024-65535"; return 2; }
+  ACTIVE_PORT_VALUE="$active_port"
+  return 0
+}
+
+MISSING_RELEASE_STATE_ERROR=""
+missing_release_state_is_consistent() {
+  local require_uninstall_tombstone="${1:-0}" install_status session_status
+  MISSING_RELEASE_STATE_ERROR=""
+  if [[ -e "$ENGINE_ROOT" || -L "$ENGINE_ROOT" || -e "$LAUNCHER_PATH" || -L "$LAUNCHER_PATH" ]]; then
+    MISSING_RELEASE_STATE_ERROR="Managed engine or launcher exists without an active release pointer"
+    return 1
+  fi
+  if read_install_state_flags; then
+    if [[ "$INSTALL_STATE_INSTALLED" != 'false' || "$INSTALL_STATE_ENABLED" != 'false' ]]; then
+      MISSING_RELEASE_STATE_ERROR="Install state is not explicitly uninstalled and inactive"
+      return 1
+    fi
+  else
+    install_status=$?
+    if (( install_status == 2 )); then
+      MISSING_RELEASE_STATE_ERROR="${INSTALL_STATE_CHECK_ERROR:-Install state is invalid}"
+      return 1
+    fi
+    if (( require_uninstall_tombstone == 1 )); then
+      MISSING_RELEASE_STATE_ERROR="No explicit uninstalled install state is present"
+      return 1
+    fi
+  fi
+  if [[ -e "$SESSION_STATE" || -L "$SESSION_STATE" ]]; then
+    if classify_session_state; then
+      case "$SESSION_STATE_CLASS" in
+        explicitly_inactive) ;;
+        active) MISSING_RELEASE_STATE_ERROR="Session state is still active"; return 1 ;;
+        unknown) MISSING_RELEASE_STATE_ERROR="Session state is not explicitly inactive"; return 1 ;;
+      esac
+    else
+      session_status=$?
+      MISSING_RELEASE_STATE_ERROR="${SESSION_CHECK_ERROR:-Session state is invalid}"
+      return 1
+    fi
+  elif (( require_uninstall_tombstone == 1 )); then
+    MISSING_RELEASE_STATE_ERROR="No explicit inactive session state is present"
+    return 1
+  fi
+  return 0
 }
 
 CODEX_APP=""
@@ -832,11 +1053,57 @@ CDP_WEBSOCKET=""
 CDP_BINDING_ERROR=""
 CDP_PROBE_STATE="unknown"
 CDP_PROBE_ERROR=""
+CDP_LISTENER_SNAPSHOT_STATE="unknown"
+CDP_LISTENER_SNAPSHOT_ERROR=""
+CDP_LISTENER_SNAPSHOT_COUNT=0
+CDP_LSOF_OUTPUT=""
+
+capture_lsof_listener_table() {
+  CDP_LSOF_OUTPUT=""
+  [[ -x /usr/sbin/lsof ]] || { CDP_LISTENER_SNAPSHOT_ERROR="/usr/sbin/lsof is unavailable"; return 1; }
+  if CDP_LSOF_OUTPUT="$(/usr/sbin/lsof -nP -iTCP -sTCP:LISTEN -Fpn 2>/dev/null)"; then
+    return 0
+  fi
+  CDP_LSOF_OUTPUT=""
+  CDP_LISTENER_SNAPSHOT_ERROR="lsof could not produce an authoritative TCP listener snapshot"
+  return 1
+}
+
+cdp_listener_snapshot() {
+  local fixture_state="" record found=0
+  CDP_LISTENER_SNAPSHOT_STATE="unknown"
+  CDP_LISTENER_SNAPSHOT_ERROR=""
+  CDP_LISTENER_SNAPSHOT_COUNT=$((CDP_LISTENER_SNAPSHOT_COUNT + 1))
+  if (( PLATFORM_TEST_MODE == 1 )); then
+    case "$CDP_LISTENER_SNAPSHOT_COUNT" in
+      1) fixture_state="${CODEX_SKIN_TEST_CDP_LISTENER_SNAPSHOT_1:-}" ;;
+      2) fixture_state="${CODEX_SKIN_TEST_CDP_LISTENER_SNAPSHOT_2:-}" ;;
+      *) CDP_LISTENER_SNAPSHOT_ERROR="Fixture requested more than two listener snapshots"; return 1 ;;
+    esac
+    case "$fixture_state" in
+      empty) CDP_LISTENER_SNAPSHOT_STATE="absent"; return 0 ;;
+      present) CDP_LISTENER_SNAPSHOT_STATE="present"; return 0 ;;
+      error) CDP_LISTENER_SNAPSHOT_ERROR="Fixture listener inspection failed"; return 1 ;;
+      *) CDP_LISTENER_SNAPSHOT_ERROR="Fixture listener snapshot seam is missing or invalid"; return 1 ;;
+    esac
+  fi
+  if ! capture_lsof_listener_table; then
+    CDP_LISTENER_SNAPSHOT_ERROR="${CDP_LISTENER_SNAPSHOT_ERROR:-Listener inspection failed}"
+    return 1
+  fi
+  while IFS= read -r record; do
+    case "$record" in n*":$PORT") found=1 ;; esac
+  done <<< "$CDP_LSOF_OUTPUT"
+  if (( found == 1 )); then CDP_LISTENER_SNAPSHOT_STATE="present"; else CDP_LISTENER_SNAPSHOT_STATE="absent"; fi
+  return 0
+}
+
 cdp_http_ready() {
-  local response="" curl_status=0
+  local response="" curl_status=0 first_snapshot="unknown" second_snapshot="unknown"
   CDP_WEBSOCKET=""
   CDP_PROBE_STATE="unknown"
   CDP_PROBE_ERROR=""
+  CDP_LISTENER_SNAPSHOT_COUNT=0
   if (( PLATFORM_TEST_MODE == 1 )) && [[ -n "${CODEX_SKIN_TEST_CDP_CURL_STATUS:-}" ]]; then
     if [[ ! "$CODEX_SKIN_TEST_CDP_CURL_STATUS" =~ ^[0-9]+$ ]]; then
       CDP_PROBE_STATE="untrusted"
@@ -852,8 +1119,19 @@ cdp_http_ready() {
   fi
   if (( curl_status != 0 )); then
     if (( curl_status == 7 )); then
-      CDP_PROBE_STATE="absent"
-      CDP_PROBE_ERROR="Connection to 127.0.0.1:$PORT was refused; no CDP listener is present"
+      if cdp_listener_snapshot; then first_snapshot="$CDP_LISTENER_SNAPSHOT_STATE"; else first_snapshot="error"; fi
+      if cdp_listener_snapshot; then second_snapshot="$CDP_LISTENER_SNAPSHOT_STATE"; else second_snapshot="error"; fi
+      if [[ "$first_snapshot" == 'absent' && "$second_snapshot" == 'absent' ]]; then
+        CDP_PROBE_STATE="absent"
+        CDP_PROBE_ERROR="Connection to 127.0.0.1:$PORT was refused and two listener snapshots confirmed the port is unused"
+      else
+        CDP_PROBE_STATE="untrusted"
+        if [[ "$first_snapshot" == 'present' || "$second_snapshot" == 'present' ]]; then
+          CDP_PROBE_ERROR="Connection was refused, but a TCP listener was observed during verification; CDP absence is untrusted"
+        else
+          CDP_PROBE_ERROR="Connection was refused, but listener inspection failed; CDP absence is untrusted"
+        fi
+      fi
     else
       CDP_PROBE_STATE="untrusted"
       CDP_PROBE_ERROR="CDP endpoint could not be verified (curl exit $curl_status)"
@@ -877,12 +1155,12 @@ cdp_http_ready() {
     esac
   fi
   if [[ "$CDP_WEBSOCKET" == "ws://127.0.0.1:$PORT/"* ]]; then
-    CDP_PROBE_STATE="trusted"
+    CDP_PROBE_STATE="ready"
     return 0
   fi
   CDP_PROBE_STATE="untrusted"
   if [[ -n "$CDP_WEBSOCKET" ]]; then
-    CDP_PROBE_ERROR="CDP endpoint returned an untrusted webSocketDebuggerUrl: $CDP_WEBSOCKET"
+    CDP_PROBE_ERROR="CDP endpoint returned a webSocketDebuggerUrl outside the exact ws://127.0.0.1:$PORT/ scope"
   else
     CDP_PROBE_ERROR="CDP endpoint answered without a valid loopback webSocketDebuggerUrl"
   fi
@@ -890,16 +1168,30 @@ cdp_http_ready() {
 }
 
 cdp_listener_loopback_only() {
-  local output record found=0 current_pid="" pid executable
+  local output record found=0 current_pid="" pid executable fixture_binding=""
   local -a listener_pids=()
   CDP_BINDING_ERROR=""
-  [[ -x /usr/sbin/lsof ]] || { CDP_BINDING_ERROR="/usr/sbin/lsof is unavailable; listener binding cannot be verified"; return 1; }
   [[ -n "$CODEX_EXECUTABLE" ]] || { CDP_BINDING_ERROR="Verified Codex executable is unavailable for listener ownership validation"; return 1; }
-  output="$(/usr/sbin/lsof -nP -a -iTCP:"$PORT" -sTCP:LISTEN -Fpn 2>/dev/null || true)"
+  if (( PLATFORM_TEST_MODE == 1 )); then
+    fixture_binding="${CODEX_SKIN_TEST_CDP_BINDING:-}"
+    case "$fixture_binding" in
+      trusted) return 0 ;;
+      remote) CDP_BINDING_ERROR="Fixture listener is not loopback-only"; return 1 ;;
+      foreign) CDP_BINDING_ERROR="Fixture listener is not owned by the verified Codex executable"; return 1 ;;
+      absent) CDP_BINDING_ERROR="Fixture listener is absent"; return 1 ;;
+      error) CDP_BINDING_ERROR="Fixture listener ownership inspection failed"; return 1 ;;
+      *) CDP_BINDING_ERROR="Fixture listener ownership seam is missing or invalid"; return 1 ;;
+    esac
+  fi
+  if ! capture_lsof_listener_table; then
+    CDP_BINDING_ERROR="${CDP_LISTENER_SNAPSHOT_ERROR:-Listener binding cannot be verified}"
+    return 1
+  fi
+  output="$CDP_LSOF_OUTPUT"
   while IFS= read -r record; do
     case "$record" in
       p*) current_pid="${record#p}" ;;
-      n*)
+      n*":$PORT")
         found=1
         [[ "${record#n}" == "127.0.0.1:$PORT" ]] || { CDP_BINDING_ERROR="CDP listener is not loopback-only: ${record#n}"; return 1; }
         [[ "$current_pid" =~ ^[0-9]+$ ]] || { CDP_BINDING_ERROR="CDP listener PID is unavailable"; return 1; }
@@ -908,8 +1200,11 @@ cdp_listener_loopback_only() {
   done <<< "$output"
   (( found == 1 )) || { CDP_BINDING_ERROR="No TCP listener was visible for the CDP port"; return 1; }
   for pid in "${listener_pids[@]}"; do
-    executable="$(/usr/sbin/lsof -nP -a -p "$pid" -d txt -Fn 2>/dev/null | /usr/bin/awk 'substr($0, 1, 1) == "n" && first == "" { first = substr($0, 2) } END { print first }')"
-    [[ "$executable" == "$CODEX_EXECUTABLE" ]] || { CDP_BINDING_ERROR="CDP listener PID $pid belongs to '$executable', not the verified Codex executable"; return 1; }
+    if ! executable="$(/usr/sbin/lsof -nP -a -p "$pid" -d txt -Fn 2>/dev/null | /usr/bin/awk 'substr($0, 1, 1) == "n" && first == "" { first = substr($0, 2) } END { print first }')"; then
+      CDP_BINDING_ERROR="CDP listener ownership inspection failed"
+      return 1
+    fi
+    [[ "$executable" == "$CODEX_EXECUTABLE" ]] || { CDP_BINDING_ERROR="CDP listener is not owned by the verified Codex executable"; return 1; }
   done
   return 0
 }
@@ -936,7 +1231,8 @@ invoke_core() {
   local action="$1" release="$2"
   local cli="$release/core/cli.mjs"
   local theme="$release/themes/qq-2006"
-  local output status
+  local output status schema_version="" ok_flag="" parsed_action="" state="" core_port="" applied="" removed="" injection_present=""
+  local expected_state="" expected_applied="" expected_removed="" expected_injection=""
   local -a trusted_file_args=()
   [[ -f "$cli" ]] || die "engine_missing" "Core CLI is missing: $cli"
   [[ -d "$theme" ]] || die "engine_missing" "Theme is missing: $theme"
@@ -952,13 +1248,42 @@ invoke_core() {
     status=$?
     set -e
   fi
-  (( status == 0 )) || die "core_failed" "Core CLI $action failed ($status): $output"
-  [[ "$output" == \{* ]] || die "core_protocol" "Core CLI returned non-JSON output: $output"
-  CORE_RESULT="$output"
+  (( status == 0 )) || die "core_failed" "Core CLI $action failed ($status); diagnostic output was suppressed"
+  case "$action" in
+    apply) expected_state='applied'; expected_applied='true'; expected_removed='false'; expected_injection='true' ;;
+    remove) expected_state='removed'; expected_applied='false'; expected_removed='true'; expected_injection='false' ;;
+    *) die "core_protocol" "Unsupported core action" ;;
+  esac
+  if (( PLATFORM_TEST_MODE == 0 )); then
+    printf '%s' "$output" | /usr/bin/plutil -lint - >/dev/null 2>&1 || die "core_protocol" "Core CLI returned invalid status JSON; diagnostic output was suppressed"
+    schema_version="$(printf '%s' "$output" | /usr/bin/plutil -extract schema_version raw -expect integer -o - - 2>/dev/null || true)"
+    ok_flag="$(printf '%s' "$output" | /usr/bin/plutil -extract ok raw -expect bool -o - - 2>/dev/null || true)"
+    parsed_action="$(printf '%s' "$output" | /usr/bin/plutil -extract action raw -expect string -o - - 2>/dev/null || true)"
+    state="$(printf '%s' "$output" | /usr/bin/plutil -extract state raw -expect string -o - - 2>/dev/null || true)"
+    core_port="$(printf '%s' "$output" | /usr/bin/plutil -extract port raw -expect integer -o - - 2>/dev/null || true)"
+    applied="$(printf '%s' "$output" | /usr/bin/plutil -extract applied raw -expect bool -o - - 2>/dev/null || true)"
+    removed="$(printf '%s' "$output" | /usr/bin/plutil -extract removed raw -expect bool -o - - 2>/dev/null || true)"
+    injection_present="$(printf '%s' "$output" | /usr/bin/plutil -extract injection_present raw -expect bool -o - - 2>/dev/null || true)"
+  else
+    case "$output" in \{*\}) ;; *) die "core_protocol" "Core CLI returned invalid status JSON; diagnostic output was suppressed" ;; esac
+    schema_version="$(printf '%s' "$output" | /usr/bin/sed -n 's/.*"schema_version"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | /usr/bin/head -n 1)"
+    ok_flag="$(printf '%s' "$output" | /usr/bin/sed -n 's/.*"ok"[[:space:]]*:[[:space:]]*\([A-Za-z][A-Za-z]*\).*/\1/p' | /usr/bin/head -n 1)"
+    parsed_action="$(printf '%s' "$output" | /usr/bin/sed -n 's/.*"action"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | /usr/bin/head -n 1)"
+    state="$(printf '%s' "$output" | /usr/bin/sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | /usr/bin/head -n 1)"
+    core_port="$(printf '%s' "$output" | /usr/bin/sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | /usr/bin/head -n 1)"
+    applied="$(printf '%s' "$output" | /usr/bin/sed -n 's/.*"applied"[[:space:]]*:[[:space:]]*\([A-Za-z][A-Za-z]*\).*/\1/p' | /usr/bin/head -n 1)"
+    removed="$(printf '%s' "$output" | /usr/bin/sed -n 's/.*"removed"[[:space:]]*:[[:space:]]*\([A-Za-z][A-Za-z]*\).*/\1/p' | /usr/bin/head -n 1)"
+    injection_present="$(printf '%s' "$output" | /usr/bin/sed -n 's/.*"injection_present"[[:space:]]*:[[:space:]]*\([A-Za-z][A-Za-z]*\).*/\1/p' | /usr/bin/head -n 1)"
+  fi
+  [[ "$schema_version" == '1' && "$ok_flag" == 'true' && "$parsed_action" == "$action" && "$state" == "$expected_state" && "$core_port" == "$PORT" ]] || \
+    die "core_protocol" "Core CLI returned an unexpected public status summary; diagnostic output was suppressed"
+  [[ "$applied" == "$expected_applied" && "$removed" == "$expected_removed" && "$injection_present" == "$expected_injection" ]] || \
+    die "core_protocol" "Core CLI returned inconsistent public lifecycle flags; diagnostic output was suppressed"
+  CORE_RESULT="{\"schema_version\":1,\"ok\":true,\"action\":$(json_quote "$action"),\"state\":$(json_quote "$state"),\"port\":$core_port,\"applied\":$applied,\"removed\":$removed,\"injection_present\":$injection_present}"
 }
 
 do_install() {
-  local release previous_release="" previous_enabled=0
+  local release previous_release="" previous_enabled=0 release_status=0
   assert_safe_leaf "$STATE_ROOT" "$PRODUCT_NAME"
   assert_safe_leaf "$ENGINE_ROOT" 'codex-qq-skin'
   case "$STATE_ROOT/" in "$SOURCE_ROOT/"*|"$SOURCE_ROOT/") die "unsafe_path" "Source root and state root must not overlap" ;; esac
@@ -966,11 +1291,20 @@ do_install() {
   case "$SOURCE_ROOT/" in "$STATE_ROOT/"*|"$STATE_ROOT/"|"$ENGINE_ROOT/"*|"$ENGINE_ROOT/") die "unsafe_path" "Managed roots must not contain the source root" ;; esac
   case "$STATE_ROOT/" in "$ENGINE_ROOT/"*|"$ENGINE_ROOT/") die "unsafe_path" "State root and engine root must not overlap" ;; esac
   case "$ENGINE_ROOT/" in "$STATE_ROOT/"*|"$STATE_ROOT/") die "unsafe_path" "State root and engine root must not overlap" ;; esac
+  if previous_release="$(read_active_release 2>/dev/null)"; then
+    active_release_state_is_consistent "$previous_release" || die "managed_state_inconsistent" "$ACTIVE_RELEASE_STATE_ERROR"
+    [[ "$INSTALL_STATE_ENABLED" == 'true' ]] && previous_enabled=1
+    if (( previous_enabled == 1 )) && ! verify_release "$previous_release" "${previous_release##*/}"; then
+      die "restore_required" "The enabled active skin failed integrity verification and must be restored before it can be repaired: $VERIFY_ERROR"
+    fi
+  else
+    release_status=$?
+    (( release_status == 1 )) || die "invalid_release_pointer" "Active release pointer is invalid or unsafe"
+    missing_release_state_is_consistent 0 || die "managed_state_inconsistent" "$MISSING_RELEASE_STATE_ERROR"
+  fi
   assert_source_layout
   build_source_index
   release="$RELEASES_ROOT/$TREE_SHA256"
-  previous_release="$(read_active_release 2>/dev/null || true)"
-  if [[ -f "$INSTALL_STATE" ]] && grep -q '"enabled":true' "$INSTALL_STATE" 2>/dev/null; then previous_enabled=1; fi
   if (( previous_enabled == 1 )) && [[ -n "$previous_release" && "$previous_release" != "$release" ]]; then
     die "restore_required" "The active skin must be restored before installing a different release"
   fi
@@ -997,8 +1331,28 @@ do_install() {
 }
 
 do_start() {
-  local release tree process_started=0 engine result
-  release="$(read_active_release)" || die "not_installed" "Codex QQ Skin is not installed"
+  local release tree process_started=0 engine result release_status=0
+  if release="$(read_active_release)"; then
+    :
+  else
+    release_status=$?
+    if (( release_status == 1 )); then
+      die "not_installed" "Codex QQ Skin is not installed"
+    fi
+    die "invalid_release_pointer" "Active release pointer is invalid or unsafe"
+  fi
+  active_release_state_is_consistent "$release" || die "managed_state_inconsistent" "$ACTIVE_RELEASE_STATE_ERROR"
+  if (( PLATFORM_TEST_MODE == 1 )) && [[ "${CODEX_SKIN_TEST_START_PROBE_ONLY:-0}" == '1' ]]; then
+    resolve_and_verify_codex_app || die "$APP_VERIFY_CODE" "$APP_VERIFY_ERROR"
+    if cdp_http_ready; then
+      cdp_listener_loopback_only || die "unsafe_listener" "Probe-only fixture rejected the CDP listener: $CDP_BINDING_ERROR"
+      die "fixture_probe_ready" "Probe-only fixture verified a loopback Codex CDP listener; no core command was run"
+    elif [[ "$CDP_PROBE_STATE" == 'absent' ]]; then
+      die "fixture_launch_attempted" "Probe-only fixture reached the explicit-absence launch path; no app was opened"
+    else
+      die "cdp_probe_untrusted" "Refusing to start Codex because CDP absence was not proven: ${CDP_PROBE_ERROR:-unknown probe failure}"
+    fi
+  fi
   verify_release "$release" "${release##*/}" || die "integrity_failed" "$VERIFY_ERROR"
   tree="$VERIFIED_TREE"
   resolve_and_verify_codex_app || die "$APP_VERIFY_CODE" "$APP_VERIFY_ERROR"
@@ -1028,12 +1382,25 @@ do_start() {
 }
 
 do_status() {
-  local release="" installed=0 verified=0 enabled=0 tree="" app_found=0 cdp=0 cdp_state="unknown" warning=""
+  local release="" release_status=0 installed=0 verified=0 enabled=0 tree="" app_found=0 cdp=0 cdp_state="unknown" warning="" fixture_probe_only=0 integrity_ok=1
+  if (( PLATFORM_TEST_MODE == 1 )) && [[ "${CODEX_SKIN_TEST_STATUS_PROBE_ONLY:-0}" == '1' ]]; then fixture_probe_only=1; fi
   if release="$(read_active_release 2>/dev/null)"; then
     installed=1
-    if verify_release "$release" "${release##*/}"; then verified=1; tree="$VERIFIED_TREE"; else warning="$VERIFY_ERROR"; fi
+    active_release_state_is_consistent "$release" || die "managed_state_inconsistent" "$ACTIVE_RELEASE_STATE_ERROR"
+    [[ "$INSTALL_STATE_ENABLED" == 'true' ]] && enabled=1
+    if (( fixture_probe_only == 1 )); then
+      tree="${release##*/}"
+    elif verify_release "$release" "${release##*/}"; then
+      verified=1; tree="$VERIFIED_TREE"
+    else
+      if [[ -n "$warning" ]]; then warning="$warning; $VERIFY_ERROR"; else warning="$VERIFY_ERROR"; fi
+      integrity_ok=0
+    fi
+  else
+    release_status=$?
+    (( release_status == 1 )) || die "invalid_release_pointer" "Active release pointer is invalid or unsafe"
+    missing_release_state_is_consistent 0 || die "managed_state_inconsistent" "$MISSING_RELEASE_STATE_ERROR"
   fi
-  if [[ -f "$INSTALL_STATE" ]] && grep -q '"enabled":true' "$INSTALL_STATE" 2>/dev/null; then enabled=1; fi
   if resolve_and_verify_codex_app; then
     app_found=1
     if [[ -n "$CODEX_VERSION_WARNING" ]]; then
@@ -1047,27 +1414,32 @@ do_status() {
   if [[ "$cdp_state" == 'untrusted' || "$cdp_state" == 'unknown' ]]; then
     if [[ -n "$warning" ]]; then warning="$warning; ${CDP_PROBE_ERROR:-CDP state is unknown}"; else warning="${CDP_PROBE_ERROR:-CDP state is unknown}"; fi
   fi
-  printf '{"schema_version":1,"ok":true,"command":"status","installed":%s,"enabled":%s,"verified":%s,"state_root":%s,"engine_root":%s,"release_path":%s,"tree_sha256":%s,"bind_address":"127.0.0.1","port":%s,"cdp_ready":%s,"cdp_state":%s,"app_found":%s,"bundle_id":%s,"team_id":%s,"app_version":%s,"build_version":%s,"version_certified":%s,"tested_versions":%s,"gatekeeper":%s,"warning":%s}\n' \
-    "$(json_bool "$installed")" "$(json_bool "$enabled")" "$(json_bool "$verified")" "$(json_quote "$STATE_ROOT")" "$(json_quote "$ENGINE_ROOT")" \
+  printf '{"schema_version":1,"ok":%s,"command":"status","installed":%s,"enabled":%s,"verified":%s,"state_root":%s,"engine_root":%s,"release_path":%s,"tree_sha256":%s,"bind_address":"127.0.0.1","port":%s,"cdp_ready":%s,"cdp_state":%s,"app_found":%s,"bundle_id":%s,"team_id":%s,"app_version":%s,"build_version":%s,"version_certified":%s,"tested_versions":%s,"gatekeeper":%s,"warning":%s}\n' \
+    "$(json_bool "$integrity_ok")" "$(json_bool "$installed")" "$(json_bool "$enabled")" "$(json_bool "$verified")" "$(json_quote "$STATE_ROOT")" "$(json_quote "$ENGINE_ROOT")" \
     "$(json_quote "$release")" "$(json_quote "$tree")" "$PORT" "$(json_bool "$cdp")" "$(json_quote "$cdp_state")" "$(json_bool "$app_found")" \
     "$(json_quote "$CODEX_IDENTIFIER")" "$(json_quote "$CODEX_TEAM")" "$(json_quote "$CODEX_APP_VERSION")" "$(json_quote "$CODEX_APP_BUILD_VERSION")" \
     "$(json_bool "$CODEX_VERSION_CERTIFIED")" "$(certified_app_versions_json)" "$(json_quote "$CODEX_GATEKEEPER_DETAIL")" "$(json_quote "$warning")"
+  (( integrity_ok == 1 )) || return 1
 }
 
 do_doctor() {
-  local release="" managed_ok=0 managed_optional=0 app_ok=0 cdp=0 overall=1 managed_detail app_detail version_detail cdp_state="unknown" cdp_detail=""
-  if release="$(read_active_release 2>/dev/null)" && verify_release "$release" "${release##*/}"; then
-    managed_ok=1; managed_detail="$VERIFIED_COUNT files verified"
+  local release="" release_status=0 managed_ok=0 managed_optional=0 app_ok=0 cdp=0 cdp_optional=0 overall=1 managed_detail app_detail version_detail cdp_state="unknown" cdp_detail=""
+  if release="$(read_active_release 2>/dev/null)"; then
+    active_release_state_is_consistent "$release" || die "managed_state_inconsistent" "$ACTIVE_RELEASE_STATE_ERROR"
+    if verify_release "$release" "${release##*/}"; then
+      managed_ok=1; managed_detail="$VERIFIED_COUNT files verified"
+    else
+      managed_detail="$VERIFY_ERROR"
+    fi
   else
-    managed_detail="${VERIFY_ERROR:-not installed}"
-    if [[ ! -e "$INSTALL_STATE" ]]; then
+    release_status=$?
+    if (( release_status == 2 )); then
+      managed_detail="Active release pointer is invalid or unsafe"
+    elif missing_release_state_is_consistent 0; then
       managed_optional=1
-    elif [[ -f "$INSTALL_STATE" && ! -L "$INSTALL_STATE" && -x /usr/bin/plutil ]] && \
-         [[ "$(/usr/bin/plutil -extract installed raw -o - "$INSTALL_STATE" 2>/dev/null || true)" == 'false' ]]; then
-      managed_optional=1
-    elif (( PLATFORM_TEST_MODE == 1 )) && [[ -f "$INSTALL_STATE" ]] && \
-         grep -Eq '"installed"[[:space:]]*:[[:space:]]*false' "$INSTALL_STATE"; then
-      managed_optional=1
+      managed_detail="not installed"
+    else
+      managed_detail="$MISSING_RELEASE_STATE_ERROR"
     fi
   fi
   if resolve_and_verify_codex_app; then
@@ -1084,19 +1456,35 @@ do_doctor() {
   fi
   if cdp_ready; then cdp=1; fi
   cdp_state="${CDP_PROBE_STATE:-unknown}"
-  if (( cdp == 1 )); then cdp_detail="$CDP_WEBSOCKET"; else cdp_detail="${CDP_PROBE_ERROR:-CDP state is unknown}"; fi
-  (( app_ok == 1 && (managed_ok == 1 || managed_optional == 1) )) || overall=0
-  printf '{"schema_version":1,"ok":%s,"command":"doctor","trusted_file_root":%s,"checks":[{"name":"macos","ok":true,"detail":%s},{"name":"loopback_only","ok":true,"detail":%s},{"name":"codex_identity_signature_gatekeeper","ok":%s,"detail":%s},{"name":"codex_version","ok":%s,"optional":true,"version_certified":%s,"tested_versions":%s,"detail":%s},{"name":"managed_release","ok":%s,"optional":%s,"detail":%s},{"name":"cdp_endpoint","state":%s,"ok":%s,"optional":true,"detail":%s}]}\n' \
+  if (( cdp == 1 )); then
+    cdp_detail="Verified loopback Codex CDP endpoint on 127.0.0.1:$PORT"
+  elif [[ "$cdp_state" == 'absent' ]]; then
+    cdp_optional=1
+    cdp_detail="${CDP_PROBE_ERROR:-No CDP listener is present}"
+  else
+    cdp_detail="${CDP_PROBE_ERROR:-CDP state is unknown}"
+  fi
+  (( app_ok == 1 && (managed_ok == 1 || managed_optional == 1) && (cdp == 1 || cdp_optional == 1) )) || overall=0
+  printf '{"schema_version":1,"ok":%s,"command":"doctor","trusted_file_root":%s,"checks":[{"name":"macos","ok":true,"detail":%s},{"name":"loopback_only","ok":true,"detail":%s},{"name":"codex_identity_signature_gatekeeper","ok":%s,"detail":%s},{"name":"codex_version","ok":%s,"optional":true,"version_certified":%s,"tested_versions":%s,"detail":%s},{"name":"managed_release","ok":%s,"optional":%s,"detail":%s},{"name":"cdp_endpoint","state":%s,"ok":%s,"optional":%s,"detail":%s}]}\n' \
     "$(json_bool "$overall")" "$(json_quote "$CODEX_TRUSTED_FILE_ROOT")" "$(json_quote "$(sw_vers -productVersion 2>/dev/null || uname -r)")" "$(json_quote "127.0.0.1:$PORT")" \
     "$(json_bool "$app_ok")" "$(json_quote "$app_detail")" "$(json_bool "$CODEX_VERSION_CERTIFIED")" "$(json_bool "$CODEX_VERSION_CERTIFIED")" "$(certified_app_versions_json)" "$(json_quote "$version_detail")" \
     "$(json_bool "$managed_ok")" "$(json_bool "$managed_optional")" "$(json_quote "$managed_detail")" \
-    "$(json_quote "$cdp_state")" "$(json_bool "$cdp")" "$(json_quote "$cdp_detail")"
+    "$(json_quote "$cdp_state")" "$(json_bool "$cdp")" "$(json_bool "$cdp_optional")" "$(json_quote "$cdp_detail")"
   (( overall == 1 )) || return 1
 }
 
 do_verify() {
-  local release
-  release="$(read_active_release)" || die "not_installed" "Codex QQ Skin is not installed"
+  local release release_status=0
+  if release="$(read_active_release)"; then
+    :
+  else
+    release_status=$?
+    if (( release_status == 1 )); then
+      die "not_installed" "Codex QQ Skin is not installed"
+    fi
+    die "invalid_release_pointer" "Active release pointer is invalid or unsafe"
+  fi
+  active_release_state_is_consistent "$release" || die "managed_state_inconsistent" "$ACTIVE_RELEASE_STATE_ERROR"
   if verify_release "$release" "${release##*/}"; then
     printf '{"schema_version":1,"ok":true,"command":"verify","release_path":%s,"tree_sha256":%s,"checked_files":%s,"errors":[]}\n' \
       "$(json_quote "$release")" "$(json_quote "$VERIFIED_TREE")" "$VERIFIED_COUNT"
@@ -1108,22 +1496,49 @@ do_verify() {
 }
 
 do_restore() {
-  local release tree engine="null" already=1 result enabled=0 listener=0 session_active=0 session_status warning="null"
-  release="$(read_active_release)" || die "not_installed" "Codex QQ Skin is not installed"
+  local release tree engine="null" already=1 result enabled=0 listener=0 cdp_absent=0 session_class="unknown" session_status warning="null" fixture_core_invoke_only=0 release_status=0
+  if release="$(read_active_release)"; then
+    :
+  else
+    release_status=$?
+    if (( release_status == 1 )); then
+      die "not_installed" "Codex QQ Skin is not installed"
+    fi
+    die "invalid_release_pointer" "Active release pointer is invalid or unsafe"
+  fi
+  active_release_state_is_consistent "$release" || die "managed_state_inconsistent" "$ACTIVE_RELEASE_STATE_ERROR"
   tree="${release##*/}"
+  if (( PLATFORM_TEST_MODE == 1 )) && [[ "${CODEX_SKIN_TEST_CORE_INVOKE_ONLY:-0}" == '1' ]]; then fixture_core_invoke_only=1; fi
+  if classify_session_state; then
+    session_class="$SESSION_STATE_CLASS"
+  else
+    session_status=$?
+    die "invalid_session_state" "${SESSION_CHECK_ERROR:-Session state is invalid}"
+  fi
+  [[ "$INSTALL_STATE_ENABLED" == 'true' ]] && enabled=1
+  if (( enabled == 1 )) && [[ "$session_class" == 'explicitly_inactive' ]]; then
+    die "managed_state_inconsistent" "Install state is enabled while session state is explicitly inactive; state and engine were preserved"
+  fi
   if cdp_http_ready; then
     resolve_and_verify_codex_app || die "$APP_VERIFY_CODE" "$APP_VERIFY_ERROR"
     cdp_listener_loopback_only || die "unsafe_listener" "Refusing to alter restore state while CDP port $PORT is not verified loopback-only: $CDP_BINDING_ERROR"
     listener=1
+    [[ "$session_class" != 'unknown' ]] || die "session_state_unknown" "Refusing to restore while trusted CDP is reachable but session state is not explicitly active or inactive; state and engine were preserved"
     warning="$(json_quote "Quit Codex and reopen it normally to close the CDP listener; process ownership is intentionally not assumed.")"
   elif [[ "$CDP_PROBE_STATE" != "absent" ]]; then
     die "cdp_probe_untrusted" "Refusing to alter restore state because CDP absence was not proven: ${CDP_PROBE_ERROR:-unknown probe failure}"
+  else
+    cdp_absent=1
   fi
-  if ! verify_release "$release" "$tree"; then
+  if (( fixture_core_invoke_only == 1 )); then
+    VERIFIED_TREE="$tree"
+  elif ! verify_release "$release" "$tree"; then
     (( listener == 0 )) || die "integrity_failed" "Managed release is corrupt and CDP is still reachable. Quit Codex normally, confirm the listener is gone, then retry; the corrupt core will not be executed. $VERIFY_ERROR"
     if (( DRY_RUN == 1 )); then
       result="{\"schema_version\":1,\"ok\":true,\"command\":\"restore\",\"dry_run\":true,\"would_remove\":false,\"skipped_corrupt_core\":true,\"cdp_confirmed_absent\":true,\"normal_restart_performed\":false,\"cdp_listener_retained\":false,\"restart_required\":false}"
     else
+      (( cdp_absent == 1 )) || die "cdp_probe_untrusted" "Refusing to clear corrupt restore state because CDP absence was not proven"
+      write_inactive_session_tombstone
       write_install_state 1 0 "$release" "$tree" "$PORT" "restore-corrupt-core-skipped"
       result="{\"schema_version\":1,\"ok\":true,\"command\":\"restore\",\"dry_run\":false,\"already_inactive\":true,\"skipped_corrupt_core\":true,\"cdp_confirmed_absent\":true,\"normal_restart_performed\":false,\"cdp_listener_retained\":false,\"restart_required\":false,\"warning\":$(json_quote "Corrupt core was not executed; CDP was confirmed absent.")}"
     fi
@@ -1131,14 +1546,7 @@ do_restore() {
     return
   fi
   tree="$VERIFIED_TREE"
-  if session_may_be_applied; then
-    session_active=1
-  else
-    session_status=$?
-    (( session_status == 1 )) || die "invalid_session_state" "$SESSION_CHECK_ERROR"
-  fi
-  if [[ -f "$INSTALL_STATE" ]] && grep -q '"enabled":true' "$INSTALL_STATE" 2>/dev/null; then enabled=1; fi
-  if (( (enabled == 1 || session_active == 1) && listener == 1 )); then already=0; fi
+  if [[ "$session_class" == 'active' ]] && (( listener == 1 )); then already=0; fi
   if (( DRY_RUN == 1 )); then
     result="{\"schema_version\":1,\"ok\":true,\"command\":\"restore\",\"dry_run\":true,\"would_remove\":$(json_bool "$((1 - already))"),\"port\":$PORT,\"normal_restart_performed\":false,\"cdp_listener_retained\":$(json_bool "$listener"),\"restart_required\":$(json_bool "$listener"),\"warning\":$warning}"
   else
@@ -1147,6 +1555,7 @@ do_restore() {
       invoke_core remove "$release"
       engine="$CORE_RESULT"
     fi
+    if (( cdp_absent == 1 )); then write_inactive_session_tombstone; fi
     write_install_state 1 0 "$release" "$tree" "$PORT" "restore"
     result="{\"schema_version\":1,\"ok\":true,\"command\":\"restore\",\"dry_run\":false,\"already_inactive\":$(json_bool "$already"),\"engine\":$engine,\"normal_restart_performed\":false,\"cdp_listener_retained\":$(json_bool "$listener"),\"restart_required\":$(json_bool "$listener"),\"warning\":$warning}"
   fi
@@ -1160,8 +1569,13 @@ assert_safe_leaf() {
 }
 
 do_uninstall() {
-  local restore_result='null'
-  if ! read_active_release >/dev/null 2>&1; then
+  local release="" restore_result='null' release_status=0
+  if release="$(read_active_release 2>/dev/null)"; then
+    active_release_state_is_consistent "$release" || die "managed_state_inconsistent" "$ACTIVE_RELEASE_STATE_ERROR"
+  else
+    release_status=$?
+    (( release_status == 1 )) || die "invalid_release_pointer" "Active release pointer is invalid or unsafe"
+    missing_release_state_is_consistent 1 || die "managed_state_inconsistent" "$MISSING_RELEASE_STATE_ERROR"
     printf '{"schema_version":1,"ok":true,"command":"uninstall","dry_run":%s,"already_uninstalled":true}\n' "$(json_bool "$DRY_RUN")"
     return
   fi
@@ -1176,6 +1590,7 @@ do_uninstall() {
   fi
   assert_owned_directory "$STATE_ROOT" "$STATE_MARKER_NAME" "$STATE_MARKER_CONTENT"
   assert_owned_directory "$ENGINE_ROOT" "$ENGINE_MARKER_NAME" "$ENGINE_MARKER_CONTENT"
+  write_inactive_session_tombstone
   remove_macos_launcher
   rm -rf "$ENGINE_ROOT"
   write_install_state 0 0 "" "" "$PORT" "uninstall"
@@ -1199,20 +1614,30 @@ confirm_purge() {
 }
 
 do_purge() {
-  local state_status session_status
+  local active_release="" release_status=0 state_status session_status
   assert_safe_leaf "$STATE_ROOT" "$PRODUCT_NAME"
   assert_safe_leaf "$ENGINE_ROOT" 'codex-qq-skin'
+  if active_release="$(read_active_release 2>/dev/null)"; then
+    active_release_state_is_consistent "$active_release" || die "managed_state_inconsistent" "$ACTIVE_RELEASE_STATE_ERROR"
+  else
+    release_status=$?
+    (( release_status == 1 )) || die "invalid_release_pointer" "Active release pointer is invalid or unsafe"
+  fi
   if install_state_may_be_enabled; then
     die "purge_active" "Refusing to purge enabled or possibly applied skin state. Run restore (or uninstall) successfully before purge; state and engine were preserved."
   else
     state_status=$?
     (( state_status == 1 )) || die "purge_state_unknown" "Refusing to purge because inactive install state was not proven: ${INSTALL_STATE_CHECK_ERROR:-unknown install state}; state and engine were preserved."
   fi
-  if session_may_be_applied; then
-    die "purge_active" "Refusing to purge enabled or possibly applied skin state. Run restore (or uninstall) successfully before purge; state and engine were preserved."
+  if classify_session_state; then
+    case "$SESSION_STATE_CLASS" in
+      active) die "purge_active" "Refusing to purge enabled or possibly applied skin state. Run restore (or uninstall) successfully before purge; state and engine were preserved." ;;
+      unknown) die "purge_state_unknown" "Refusing to purge because session state is not explicitly inactive; run restore or uninstall first. State and engine were preserved." ;;
+      explicitly_inactive) ;;
+    esac
   else
     session_status=$?
-    (( session_status == 1 )) || die "purge_state_unknown" "Refusing to purge because inactive session state was not proven: ${SESSION_CHECK_ERROR:-unknown session state}; state and engine were preserved."
+    die "purge_state_unknown" "Refusing to purge because inactive session state was not proven: ${SESSION_CHECK_ERROR:-unknown session state}; state and engine were preserved."
   fi
   if cdp_http_ready; then
     die "purge_cdp_active" "Refusing to purge while CDP is present on 127.0.0.1:$PORT. Run restore (or uninstall), quit Codex, and retry; state and engine were preserved."
@@ -1235,9 +1660,11 @@ do_purge() {
 load_saved_port
 load_saved_app_bundle
 
-case "$COMMAND" in
-  install|start|restore|uninstall|purge) acquire_lifecycle_lock ;;
-esac
+if (( DRY_RUN == 0 )); then
+  case "$COMMAND" in
+    install|start|restore|uninstall|purge) acquire_lifecycle_lock ;;
+  esac
+fi
 
 case "$COMMAND" in
   install) do_install ;;

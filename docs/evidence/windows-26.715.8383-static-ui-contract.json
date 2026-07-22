@@ -1,0 +1,226 @@
+{
+  "schema_version": 1,
+  "evidence_type": "windows-official-app-asar-static-ui-contract",
+  "recorded_at_utc": "2026-07-22T01:18:43.4772846Z",
+  "source": {
+    "package_name": "OpenAI.Codex",
+    "package_full_name": "OpenAI.Codex_26.715.8383.0_x64__2p2nqsd0c76g0",
+    "package_version": "26.715.8383.0",
+    "architecture": "X64",
+    "package_status": "Ok",
+    "signature_kind": "Store",
+    "relative_asar_path": "app\\resources\\app.asar",
+    "asar_bytes": 201162866,
+    "asar_sha256": "9BF40464DC0B2CA3D1BEEFCBA9CDFFB05E544C698D95D35743D4AE04962D2587"
+  },
+  "package_transition": {
+    "event": "automatic_store_update_observed",
+    "previous_repository_evidence": "windows-509d506-dry-run.json",
+    "previous_package_version": "26.715.7063.0",
+    "current_package_version": "26.715.8383.0",
+    "note": "The installed Store package presented 26.715.8383.0 after the recorded 26.715.7063.0 zero-write dry-run. No missing hash or static count was reconstructed for the earlier archive."
+  },
+  "scan": {
+    "method": "case-sensitive, non-overlapping exact literal counts over the raw app.asar bytes",
+    "tool": "ripgrep 15.1.0 (rev af60c2de9d)",
+    "binary_text_mode": true,
+    "archive_extracted": false,
+    "archive_modified": false,
+    "command_templates": {
+      "shell": "Windows PowerShell 5.1 via powershell.exe -NoProfile -NonInteractive",
+      "session_setup": "$pkg = Get-AppxPackage -Name OpenAI.Codex; $asar = Join-Path $pkg.InstallLocation 'app\\resources\\app.asar'",
+      "hash": "Get-FileHash -Algorithm SHA256 -LiteralPath $asar",
+      "literal_count": "@(rg -a -o -F --no-filename -- '<literal>' $asar).Count"
+    },
+    "observed": [
+      {
+        "kind": "ui_label",
+        "literal": "New task",
+        "count": 91
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Review changes",
+        "count": 1
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Open folder",
+        "count": 10
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Open in editor",
+        "count": 2
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Ask for approval",
+        "count": 2
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Allow once",
+        "count": 2
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Model settings",
+        "count": 1
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Keyboard shortcuts",
+        "count": 10
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Send message",
+        "count": 8
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Attach files",
+        "count": 12
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Local environment",
+        "count": 7
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Cloud environment",
+        "count": 7
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Run command",
+        "count": 2
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Apply patch",
+        "count": 2
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Create branch",
+        "count": 3
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Switch branch",
+        "count": 2
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Open settings",
+        "count": 5
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Conversation history",
+        "count": 1
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Scheduled tasks",
+        "count": 11
+      },
+      {
+        "kind": "internal_anchor",
+        "literal": "app-shell-left-panel",
+        "count": 7
+      },
+      {
+        "kind": "internal_anchor",
+        "literal": "composer-surface-chrome",
+        "count": 9
+      },
+      {
+        "kind": "internal_anchor",
+        "literal": "main-surface",
+        "count": 402
+      }
+    ],
+    "missing": [
+      {
+        "kind": "ui_label",
+        "literal": "Open in terminal",
+        "count": 0
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Start a new task",
+        "count": 0
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Allow always",
+        "count": 0
+      },
+      {
+        "kind": "ui_label",
+        "literal": "View all conversations",
+        "count": 0
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Recent tasks",
+        "count": 0
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Command palette",
+        "count": 0
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Choose model",
+        "count": 0
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Open workspace",
+        "count": 0
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Copy response",
+        "count": 0
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Give feedback",
+        "count": 0
+      },
+      {
+        "kind": "ui_label",
+        "literal": "Start review",
+        "count": 0
+      }
+    ]
+  },
+  "evidence_boundary": {
+    "proves": [
+      "the official Windows Store package identified above contained an app.asar with the recorded byte length and SHA-256 at collection time",
+      "the raw archive bytes contained each observed exact literal the recorded number of times",
+      "the raw archive bytes did not contain the exact case-sensitive spellings listed as missing",
+      "the scan was read-only and did not extract or modify the proprietary archive"
+    ],
+    "does_not_prove": [
+      "that any literal is rendered, unique, stable, or attached to a specific live DOM element",
+      "that the runtime DOM contains the listed anchors or that a skin selector matches them",
+      "that native controls remain visible, clickable, focusable, or functionally correct after skin injection",
+      "an install, start, injection, live native-control smoke test, restore, uninstall, or purge",
+      "compatibility with any package version other than the exact hashed archive",
+      "macOS compatibility"
+    ]
+  },
+  "privacy": {
+    "user_paths_included": false,
+    "archive_contents_included": false,
+    "surrounding_source_text_included": false
+  }
+}

@@ -6,7 +6,7 @@
 | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | ![Codex 2006 Windows formal synthetic theme](docs/screenshots/codex-2006-formal-windows.png) | ![Codex 2006 macOS formal synthetic theme](docs/screenshots/codex-2006-formal-macos.png) |
 
-上图由同一套正式主题在 Windows/macOS 平台分支的 1448 × 1085 **synthetic 合成宿主**中生成，用于说明视觉方向，不是运行中 Codex 的截图，也不是兼容性或安装验收证据。macOS 分支只为系统原生 traffic lights 预留标题栏区域，不仿造窗口按钮。正式主题只添加不可交互的背景与装饰；导航、任务、代码块、Composer、审批和停止按钮全部由当前版本的原生 Codex DOM 渲染。
+上图由同一套正式主题在 Windows/macOS 平台分支的 1448 × 1085 **synthetic 合成宿主**中生成，用于说明视觉方向，不是运行中 Codex 的截图，也不是兼容性或安装验收证据。图中的导航、任务、代码块、Composer、审批和停止按钮来自测试夹具，不冒充当前 Codex 的真实 DOM。macOS 分支只为系统原生 traffic lights 预留标题栏区域，不仿造窗口按钮；正式运行时主题只添加不可交互的背景与装饰，并把当前 Codex 原生 DOM 保留为唯一交互层。
 
 Codex 2006 是一个 clean-room 实现的轻量桌面皮肤。它以 QQ 2006 的经典蓝、双层描边、密集工具栏和分组节奏为视觉母版，参考 QQ 2000–2010 的界面演变处理层级与窄屏退让。外置脚本只负责验证官方应用、注入样式和撤下样式；项目不创建第二套应用、假窗口、假导航或业务逻辑。
 
@@ -18,7 +18,7 @@ Codex 2006 是一个 clean-room 实现的轻量桌面皮肤。它以 QQ 2006 的
 ## 能做什么
 
 - 以原创 CSS 和资产重建 2006 年前后 QQ 的蓝色 chrome、双层描边、工具栏与分组氛围，同时让装饰层对指针事件透明。
-- 保留现有 Codex 原生界面作为唯一交互层；只读取页面标题和少量任务导航文本，不读取或上传会话正文。
+- 保留现有 Codex 原生界面作为唯一交互层；为语义视觉分类，短暂检查候选原生控件（包括原生弹层内控件）的可访问名称、属性和最多 240 个字符的控件文本，以及页面标题和最多 6 个任务导航标签。数据不持久化、不上传，也不修改控件值。
 - 正式运行时没有第三方依赖，只部署平台启动器、零依赖核心脚本、主题 CSS 和两个原创图片资产。
 - Windows 与 macOS 启动器提供相同的 `install / start / status / doctor / verify / restore / uninstall / purge` 命令；当前证据边界仍按平台分别记录。
 - 安装默认 `--no-launch`；不会在安装时关闭或重启你正在使用的 Codex。
@@ -55,6 +55,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install --no-l
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 verify
 ```
 
+如果 `doctor` 报告 `cdp_endpoint.state=untrusted`，立即停止，不要自动终止、接管或复用占用该端口的进程。查明冲突后，经用户确认选择一个确实未被监听的高位 TCP 端口，用同一个 `--port N` 重新运行 `doctor`、`install`、`start`、`status`、`restore` 和 `uninstall`；只有新的 `doctor` 返回 `ok=true` 才能继续。
+
 需要启用时：
 
 ```powershell
@@ -73,6 +75,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 start
 ```
 
 如果 `doctor` 返回 `app_ambiguous`，确认要使用的官方应用后，在上述每条命令末尾添加例如 `--app-bundle /Applications/ChatGPT.app`；脚本仍会执行同一组签名、Team ID 与 Gatekeeper 硬检查。
+
+如果 `doctor` 报告 `cdp_endpoint.state=untrusted`，同样必须停止，不得杀掉或复用未知 listener。经用户确认选定一个已验证空闲的高位 TCP 端口后，在后续生命周期命令中始终传入同一个 `--port N`。
 
 需要启用时：
 
@@ -118,7 +122,7 @@ pnpm release:check
 
 本仓库不依赖 GitHub Actions。发布检查在开发机器本地执行；实际安装时，目标电脑上的 Codex 仍必须依次运行 `doctor`、`install --dry-run --no-launch`、`install --no-launch` 和 `verify`，任一步硬检查失败即停止。这样验证的是目标电脑上的真实官方应用身份与安装结果，而不是云端 Runner 的模拟环境。
 
-正式主题的双平台渲染夹具会逐项检查审批、附件、模型菜单、代码复制、工具停止、图片、上下文和停止生成等代表性**原生控件**不被装饰层遮挡。该夹具仍是 synthetic 测试环境，不能代替真实 Codex 版本、账户能力和真实 macOS/Windows 窗口的最终 smoke test。当前证据、证据清单与未闭环边界见 [本地验证记录](docs/LOCAL-VERIFICATION.md)。研究依据见 [QQ 2000–2010 视觉谱系报告](docs/research/QQ-2000-2010-visual-research.md)，安全边界见 [SECURITY.md](SECURITY.md)，实现结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+正式主题的双平台渲染夹具维护一份 75 项合成原生控件合同，覆盖导航、Composer、审批、附件、模型、代码、工具、Browser、Computer Use、当前能力入口和 Settings 代表项；每一项都必须真正触发可观察状态并保留点击/输入能力，而不只是“看得见”。该夹具仍是 synthetic 测试环境，不能代替真实 Codex 版本、账户能力和真实 macOS/Windows 窗口的最终 smoke test。当前证据、证据清单与未闭环边界见 [本地验证记录](docs/LOCAL-VERIFICATION.md)。研究依据见 [QQ 2000–2010 视觉谱系报告](docs/research/QQ-2000-2010-visual-research.md)，安全边界见 [SECURITY.md](SECURITY.md)，实现结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 当前兼容策略
 

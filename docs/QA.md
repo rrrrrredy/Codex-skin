@@ -4,12 +4,16 @@
 
 ## 自动化门槛
 
-- `pnpm release:check`：格式、构建、UI、core、平台 fixture 与 Playwright E2E。
+- `pnpm release:check`：格式、构建、UI、core、当前宿主平台的完整 fixture 与 Playwright E2E；它不会把一台 Windows 机器冒充成真实 macOS 主机。
 - `pnpm test:core`：真实执行注入 bootstrap，验证唯一 root、root 替换、未知或歧义页面 fail closed、清理与 portal 层级不被改写。
-- `pnpm test:platform`：Windows/macOS 脚本解析、身份、路径、版本安全和隔离生命周期。
+- `pnpm test:platform`：当前宿主平台执行完整隔离生命周期，另一平台执行静态合同检查。发布记录必须另存 Windows fixture 与 `tests/platform/run.sh` 的结果；稳定版仍要求真实双平台 smoke。
 - `pnpm test:theme-harness`：正式 `theme.json + renderer.js + skin.css` 的合成原生界面合同。
 
-合成合同覆盖导航、会话、编辑器、Composer、代码复制、模型、附件、审批、终端、Review、Browser、Computer Use、Settings、菜单、模态框、Escape/焦点恢复、窄窗、125% zoom 和 DPR 2。fixture 中每个列入合同的控件都必须产生可观察状态变化，不能只检查“看得见”。
+合成合同覆盖导航、会话、编辑器、Composer、代码复制、模型、附件、审批、终端、Review、Browser、Computer Use、Settings、菜单、模态框、Escape/焦点恢复、窄窗、125% zoom 和 DPR 2。当前清单为 75 个控件（原有 56 个，加上 10 个能力入口和 9 个设置控件），每个控件都必须产生可观察状态变化，不能只检查“看得见”。
+
+能力入口逐项覆盖 Commands、Slash commands、Goal、Plan mode、Attach Google Chrome、Visualizations、Web search、Image generation、Appshots 与 Codex Micro。设置新增覆盖 Theme 选择器、Invite、快捷键搜索、网站 allow/block、系统权限入口、Custom instructions、记忆管理和 Unarchive。测试同时要求 75 个 ID 的 `data-codex-skin-role` 全部显式匹配专门角色或 `generic`/`select`/`search`/`composer-input`，并最终全部带有 `data-interacted="true"`。
+
+Playwright 固定使用 2 个 worker：75 控件的正式主题合同与预览共用同一台本地 Vite 服务时，更多并发会让页面加载争抢资源并制造与产品逻辑无关的超时。单测上限仍保持 30 秒，不通过放宽 timeout 掩盖慢交互。
 
 ## 皮肤不变性
 

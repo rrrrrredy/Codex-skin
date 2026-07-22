@@ -59,7 +59,14 @@ test("SessionStore writes and loads the same schema-valid JSON atomically", asyn
   const directory = await fs.mkdtemp(
     path.join(tempRoot() || os.tmpdir(), "codex-skin-state-"),
   );
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  t.after(() =>
+    fs.rm(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 50,
+    }),
+  );
   const filename = path.join(directory, "nested", "session.json");
   const store = new SessionStore(filename);
   const status = createSession({
@@ -127,7 +134,14 @@ test("SessionStore serializes concurrent operations with a process lock", async 
   const directory = await fs.mkdtemp(
     path.join(tempRoot() || os.tmpdir(), "codex-skin-lock-"),
   );
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  t.after(() =>
+    fs.rm(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 50,
+    }),
+  );
   const store = new SessionStore(path.join(directory, "session.json"));
   const events = [];
   let active = 0;

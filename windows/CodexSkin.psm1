@@ -909,7 +909,13 @@ function Test-CdpLoopbackBinding {
         }
     }
     try {
-        $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction Stop)
+        # Query the complete Listen table and filter locally. On Windows,
+        # Get-NetTCPConnection -LocalPort throws CmdletizationQuery_NotFound
+        # when a port is unused; that is not an inspection failure.
+        $listeners = @(
+            Get-NetTCPConnection -State Listen -ErrorAction Stop |
+                Where-Object { [int]$_.LocalPort -eq $Port }
+        )
         $addresses = @($listeners | ForEach-Object { [string]$_.LocalAddress } | Sort-Object -Unique)
         $unsafe = @($addresses | Where-Object { $_ -cne '127.0.0.1' })
         $processErrors = [System.Collections.Generic.List[string]]::new()
@@ -947,24 +953,6 @@ function Test-CdpLoopbackBinding {
     }
 }
 
-function Test-CdpConnectionRefused {
-    [CmdletBinding()]
-    param([Parameter(Mandatory)][System.Exception]$Exception)
-    $current = $Exception
-    for ($depth = 0; $current -and $depth -lt 12; $depth++) {
-        if ($current -is [System.Net.Sockets.SocketException] -and
-            $current.SocketErrorCode -eq [System.Net.Sockets.SocketError]::ConnectionRefused) {
-            return $true
-        }
-        if ($current -is [System.Net.WebException] -and
-            $current.Status -eq [System.Net.WebExceptionStatus]::ConnectFailure) {
-            return $true
-        }
-        $current = $current.InnerException
-    }
-    return $false
-}
-
 function Test-CdpEndpoint {
     [CmdletBinding()]
     param(
@@ -999,18 +987,35 @@ function Test-CdpEndpoint {
     catch {
         $errorResponseProperty = $_.Exception.PSObject.Properties['Response']
         $receivedHttpResponse = [bool]($errorResponseProperty -and $null -ne $errorResponseProperty.Value)
-        $connectionRefused = Test-CdpConnectionRefused -Exception $_.Exception
-        $listenerPresent = [bool]($binding.listener_present -or $receivedHttpResponse)
-        $listenerAbsent = [bool]($connectionRefused -and -not $binding.listener_present)
-        $errors = @($binding.error, "CDP HTTP probe failed: $($_.Exception.Message)") | Where-Object { $_ }
+        # Re-inspect after the failed HTTP probe. Absence is trusted only when
+        # both authoritative OS snapshots succeeded and found no listener;
+        # transport exception wording alone never proves inactivity.
+        $postBinding = Test-CdpLoopbackBinding -Port $Port -ExpectedExecutable $ExpectedExecutable
+        $listenerPresent = [bool]($binding.listener_present -or $postBinding.listener_present -or $receivedHttpResponse)
+        $listenerAbsent = [bool](
+            -not $receivedHttpResponse -and
+            $binding.inspection_succeeded -and $binding.listener_absent -and
+            $postBinding.inspection_succeeded -and $postBinding.listener_absent
+        )
+        $errors = @($binding.error, $postBinding.error, "CDP HTTP probe failed: $($_.Exception.Message)") | Where-Object { $_ } | Select-Object -Unique
         [pscustomobject]@{
             ready = $false; trusted = $false; endpoint_responding = $receivedHttpResponse; http_responding = $receivedHttpResponse; metadata_valid = $false
             listener_present = $listenerPresent; listener_absent = $listenerAbsent
-            listener_inspection_succeeded = [bool]$binding.inspection_succeeded
-            websocket_url = $null; browser = $null; listener_addresses = @($binding.addresses); listener_processes = @($binding.processes)
+            listener_inspection_succeeded = [bool]($binding.inspection_succeeded -and $postBinding.inspection_succeeded)
+            websocket_url = $null; browser = $null
+            listener_addresses = @($binding.addresses + $postBinding.addresses | Sort-Object -Unique)
+            listener_processes = @($binding.processes + $postBinding.processes)
             binding_error = $errors -join ' '
         }
     }
+}
+
+function Get-CdpProbeState {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Probe)
+    if ([bool]$Probe.ready) { return 'ready' }
+    if ([bool]$Probe.listener_absent) { return 'absent' }
+    return 'untrusted'
 }
 
 function Wait-CdpEndpoint {
@@ -1079,6 +1084,181 @@ function Get-CoreCliInvocationPlan {
     [pscustomobject]@{ arguments = @($arguments); trusted_file_root = $trustedFileRoot }
 }
 
+function ConvertTo-CorePublicSummary {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Value,
+        [ValidateSet('apply', 'remove', 'status', 'discover')][string]$ExpectedAction,
+        [int]$ExpectedPort = 0,
+        [switch]$RequirePublicContract
+    )
+
+    if ($null -eq $Value -or $Value -is [string] -or $Value -is [System.Array]) {
+        throw 'Core result is not a JSON object.'
+    }
+    $strictPublicContract = [bool]($RequirePublicContract -and $ExpectedAction)
+    $schemaProperty = $Value.PSObject.Properties['schema_version']
+    if (-not $schemaProperty -and -not $strictPublicContract) { $schemaProperty = $Value.PSObject.Properties['schemaVersion'] }
+    $schemaHasIntegerType = [bool]($schemaProperty -and ($schemaProperty.Value -is [byte] -or
+            $schemaProperty.Value -is [sbyte] -or $schemaProperty.Value -is [int16] -or
+            $schemaProperty.Value -is [uint16] -or $schemaProperty.Value -is [int32] -or
+            $schemaProperty.Value -is [uint32] -or $schemaProperty.Value -is [int64] -or
+            $schemaProperty.Value -is [uint64]))
+    if (-not $schemaProperty -or
+        ($strictPublicContract -and -not $schemaHasIntegerType) -or
+        [string]$schemaProperty.Value -cne '1') {
+        throw 'Core result has an unsupported schema.'
+    }
+
+    $actionProperty = $Value.PSObject.Properties['action']
+    if (-not $actionProperty -and -not $strictPublicContract) { $actionProperty = $Value.PSObject.Properties['command'] }
+    if ($strictPublicContract -and (-not $actionProperty -or $actionProperty.Value -isnot [string])) {
+        throw 'Core result has an invalid action.'
+    }
+    $action = if ($actionProperty) { [string]$actionProperty.Value } else { $null }
+    if ($action -notin @('apply', 'remove', 'status', 'discover')) {
+        throw 'Core result has an invalid action.'
+    }
+    if ($ExpectedAction -and $action -cne $ExpectedAction) {
+        throw 'Core result action does not match the requested action.'
+    }
+
+    $stateProperty = $Value.PSObject.Properties['state']
+    if ($strictPublicContract -and (-not $stateProperty -or $stateProperty.Value -isnot [string])) {
+        throw 'Core result has an invalid state.'
+    }
+    $state = if ($stateProperty) { [string]$stateProperty.Value } else { $null }
+    if ($state -notin @('idle', 'discovering', 'connected', 'applied', 'removed', 'error')) {
+        throw 'Core result has an invalid state.'
+    }
+
+    $portProperty = $Value.PSObject.Properties['port']
+    $portHasIntegerType = [bool]($portProperty -and ($portProperty.Value -is [byte] -or
+            $portProperty.Value -is [sbyte] -or $portProperty.Value -is [int16] -or
+            $portProperty.Value -is [uint16] -or $portProperty.Value -is [int32] -or
+            $portProperty.Value -is [uint32] -or $portProperty.Value -is [int64] -or
+            $portProperty.Value -is [uint64]))
+    [int]$port = 0
+    if (-not $portProperty -or
+        ($strictPublicContract -and -not $portHasIntegerType) -or
+        -not [int]::TryParse([string]$portProperty.Value, [ref]$port) -or
+        $port -lt 1 -or $port -gt 65535) {
+        throw 'Core result has an invalid port.'
+    }
+    if ($ExpectedPort -gt 0 -and $port -ne $ExpectedPort) {
+        throw 'Core result port does not match the requested port.'
+    }
+
+    $okProperty = $Value.PSObject.Properties['ok']
+    if ($RequirePublicContract -and (-not $okProperty -or $okProperty.Value -isnot [bool])) {
+        throw 'Core result has an invalid success flag.'
+    }
+    $ok = if ($okProperty -and $okProperty.Value -is [bool]) { [bool]$okProperty.Value } else { $state -ne 'error' }
+    if ($RequirePublicContract -and (($ok -and $state -eq 'error') -or (-not $ok -and $state -ne 'error'))) {
+        throw 'Core result success flag and state are inconsistent.'
+    }
+
+    $validatedFlags = @{}
+    foreach ($flagSpec in @(
+            @{ name = 'applied'; expected = [bool]($state -eq 'applied') },
+            @{ name = 'removed'; expected = [bool]($state -eq 'removed') }
+        )) {
+        $flagProperty = $Value.PSObject.Properties[$flagSpec.name]
+        if ($strictPublicContract -and (-not $flagProperty -or $flagProperty.Value -isnot [bool])) {
+            throw "Core result has an invalid $($flagSpec.name) flag."
+        }
+        if ($flagProperty -and ($flagProperty.Value -isnot [bool] -or [bool]$flagProperty.Value -ne $flagSpec.expected)) {
+            throw "Core result has an inconsistent $($flagSpec.name) flag."
+        }
+        if ($flagProperty -and $flagProperty.Value -is [bool]) {
+            $validatedFlags[$flagSpec.name] = [bool]$flagProperty.Value
+        }
+    }
+
+    $theme = $null
+    $themeProperty = $Value.PSObject.Properties['theme']
+    if ($strictPublicContract -and -not $themeProperty) { throw 'Core result has an invalid theme.' }
+    if ($themeProperty -and $null -ne $themeProperty.Value) {
+        $rawTheme = $themeProperty.Value
+        if ($rawTheme -is [string] -or $rawTheme -is [System.Array]) { throw 'Core result has an invalid theme.' }
+        $idProperty = $rawTheme.PSObject.Properties['id']
+        $versionProperty = $rawTheme.PSObject.Properties['version']
+        $shaProperty = $rawTheme.PSObject.Properties['sha256']
+        if ($strictPublicContract -and
+            (-not $idProperty -or $idProperty.Value -isnot [string] -or
+                -not $versionProperty -or $versionProperty.Value -isnot [string] -or
+                -not $shaProperty -or $shaProperty.Value -isnot [string])) {
+            throw 'Core result has invalid theme metadata.'
+        }
+        $id = if ($idProperty) { [string]$idProperty.Value } else { $null }
+        $version = if ($versionProperty) { [string]$versionProperty.Value } else { $null }
+        $sha256 = if ($shaProperty) { [string]$shaProperty.Value } else { $null }
+        if ($id -cnotmatch '^[A-Za-z0-9._-]{1,64}$' -or
+            $version -cnotmatch '^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$' -or
+            $sha256 -cnotmatch '^[0-9a-fA-F]{64}$') {
+            throw 'Core result has invalid theme metadata.'
+        }
+        $theme = [pscustomobject][ordered]@{ id = $id; version = $version; sha256 = $sha256.ToLowerInvariant() }
+    }
+
+    $error = $null
+    $errorProperty = $Value.PSObject.Properties['error']
+    if ($strictPublicContract -and -not $errorProperty) { throw 'Core result has an invalid error field.' }
+    if ($errorProperty -and $null -ne $errorProperty.Value) {
+        $rawError = $errorProperty.Value
+        $codeProperty = if ($rawError -isnot [string] -and $rawError -isnot [System.Array]) { $rawError.PSObject.Properties['code'] } else { $null }
+        if ($strictPublicContract -and
+            ($rawError -is [string] -or $rawError -is [System.Array] -or
+                -not $codeProperty -or $codeProperty.Value -isnot [string])) {
+            throw 'Core result has an invalid error field.'
+        }
+        $code = if ($codeProperty) { [string]$codeProperty.Value } else { 'E_INTERNAL' }
+        if ($code -cnotmatch '^E_[A-Z][A-Z0-9_]{0,61}$') { $code = 'E_INTERNAL' }
+        $error = [pscustomobject][ordered]@{ code = $code }
+    }
+
+    $injectionProperty = $Value.PSObject.Properties['injection_present']
+    if ($RequirePublicContract -and (-not $injectionProperty -or $injectionProperty.Value -isnot [bool])) {
+        throw 'Core result has an invalid injection flag.'
+    }
+    $injectionPresent = if ($injectionProperty -and $injectionProperty.Value -is [bool]) {
+        [bool]$injectionProperty.Value
+    }
+    else {
+        $rawInjectionProperty = $Value.PSObject.Properties['injection']
+        [bool]($rawInjectionProperty -and $null -ne $rawInjectionProperty.Value)
+    }
+
+    if ($strictPublicContract -and $ExpectedAction -in @('apply', 'remove')) {
+        $expectedState = if ($ExpectedAction -eq 'apply') { 'applied' } else { 'removed' }
+        $expectedApplied = [bool]($ExpectedAction -eq 'apply')
+        $expectedRemoved = [bool]($ExpectedAction -eq 'remove')
+        $expectedInjection = [bool]($ExpectedAction -eq 'apply')
+        if (-not $ok -or
+            $state -cne $expectedState -or
+            $validatedFlags['applied'] -ne $expectedApplied -or
+            $validatedFlags['removed'] -ne $expectedRemoved -or
+            $injectionPresent -ne $expectedInjection -or
+            ($ExpectedAction -eq 'apply' -and $null -eq $theme) -or
+            $null -ne $error) {
+            throw "Core result does not report the successful terminal state for $ExpectedAction."
+        }
+    }
+
+    [pscustomobject][ordered]@{
+        schema_version   = 1
+        ok               = [bool]$ok
+        action           = $action
+        state            = $state
+        port             = $port
+        applied          = [bool]($state -eq 'applied')
+        removed          = [bool]($state -eq 'removed')
+        injection_present = [bool]$injectionPresent
+        theme            = $theme
+        error            = $error
+    }
+}
+
 function Invoke-CoreCli {
     [CmdletBinding()]
     param(
@@ -1091,19 +1271,36 @@ function Invoke-CoreCli {
     $plan = Get-CoreCliInvocationPlan -Action $Action -Package $Package -ReleasePath $ReleasePath -SessionStatePath $SessionStatePath -Port $Port
     $arguments = @($plan.arguments)
     $previous = $env:ELECTRON_RUN_AS_NODE
+    $output = @()
+    $exitCode = $null
+    $invocationFailed = $false
     try {
         $env:ELECTRON_RUN_AS_NODE = '1'
-        $output = @(& $Package.executable @arguments 2>&1)
-        $exitCode = $LASTEXITCODE
+        try {
+            $output = @(& $Package.executable @arguments 2>&1)
+            $exitCode = $LASTEXITCODE
+        }
+        catch {
+            $invocationFailed = $true
+        }
     }
     finally {
         if ($null -eq $previous) { Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue }
         else { $env:ELECTRON_RUN_AS_NODE = $previous }
     }
     $text = ($output | ForEach-Object { [string]$_ }) -join "`n"
-    if ($exitCode -ne 0) { throw "Core CLI '$Action' failed with exit code ${exitCode}: $text" }
-    try { return $text | ConvertFrom-Json }
-    catch { throw "Core CLI returned invalid JSON: $text" }
+    if ($invocationFailed) { throw "Core CLI '$Action' could not be executed." }
+    if ($exitCode -ne 0) { throw "Core CLI '$Action' failed with exit code ${exitCode}." }
+    try { $parsed = $text | ConvertFrom-Json }
+    catch { throw "Core CLI '$Action' returned invalid JSON." }
+    try {
+        $summary = ConvertTo-CorePublicSummary -Value $parsed -ExpectedAction $Action -ExpectedPort $Port -RequirePublicContract
+    }
+    catch {
+        throw "Core CLI '$Action' returned an invalid public result."
+    }
+    if (-not $summary.ok) { throw "Core CLI '$Action' reported failure after a successful process exit." }
+    return $summary
 }
 
 function Get-InstallState {
@@ -1111,40 +1308,240 @@ function Get-InstallState {
     Read-JsonFile -Path $Layout.InstallStatePath
 }
 
+function Get-ManagedResidueNames {
+    param([Parameter(Mandatory)]$Layout)
+    $residue = [System.Collections.Generic.List[string]]::new()
+    if (Test-Path -LiteralPath $Layout.Root) {
+        try {
+            $rootItem = Get-Item -LiteralPath $Layout.Root -Force
+            if (-not $rootItem.PSIsContainer -or (($rootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                $residue.Add('managed_root_invalid')
+            }
+            elseif (@(Get-ChildItem -LiteralPath $Layout.Root -Force).Count -gt 0) {
+                $residue.Add('managed_root_content')
+            }
+        }
+        catch {
+            $residue.Add('managed_root_unreadable')
+        }
+    }
+    $rootPrefix = $Layout.Root.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $Layout.ShortcutPath.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase) -and
+        (Test-Path -LiteralPath $Layout.ShortcutPath)) {
+        $residue.Add('managed_shortcut')
+    }
+    @($residue | Select-Object -Unique)
+}
+
+function Get-CriticalManagedArtifactNames {
+    param([Parameter(Mandatory)]$Layout)
+    $artifacts = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in @(
+            @{ name = 'engine'; path = $Layout.EngineRoot },
+            @{ name = 'launcher_directory'; path = $Layout.BinRoot },
+            @{ name = 'launcher_script'; path = $Layout.LauncherScript },
+            @{ name = 'launcher_command'; path = $Layout.LauncherCommand },
+            @{ name = 'shortcut'; path = $Layout.ShortcutPath }
+        )) {
+        if (Test-Path -LiteralPath $entry.path) { $artifacts.Add($entry.name) }
+    }
+    @($artifacts | Select-Object -Unique)
+}
+
+function Resolve-ManagedReleasePointer {
+    param(
+        [Parameter(Mandatory)]$State,
+        [Parameter(Mandatory)]$Layout
+    )
+    $releaseProperty = $State.PSObject.Properties['release_path']
+    $digestProperty = $State.PSObject.Properties['tree_sha256']
+    $releaseText = if ($releaseProperty) { [string]$releaseProperty.Value } else { $null }
+    $digest = if ($digestProperty) { [string]$digestProperty.Value } else { $null }
+    if (-not $releaseText -or $digest -cnotmatch '^[0-9a-f]{64}$') {
+        throw 'Install state has no valid active release fingerprint.'
+    }
+    try {
+        $release = Get-FullPath $releaseText
+        $releasesRoot = Get-FullPath $Layout.ReleasesRoot
+        $expected = Get-FullPath (Join-Path $releasesRoot $digest)
+    }
+    catch {
+        throw 'Install state release fingerprint failed containment validation.'
+    }
+    if ($release -ine $expected -or (Split-Path -Leaf $release) -cne $digest) {
+        throw 'Install state release fingerprint failed containment validation.'
+    }
+    try {
+        Assert-NoReparseAncestors -Path $releasesRoot
+        Assert-NoReparseAncestors -Path $release
+    }
+    catch {
+        throw 'Install state release fingerprint failed reparse-point validation.'
+    }
+    return $release
+}
+
+function Get-InstallStateDisposition {
+    param([Parameter(Mandatory)]$Layout)
+    try {
+        Assert-NoReparseAncestors -Path $Layout.Root
+        Assert-NoReparseAncestors -Path $Layout.InstallStatePath
+    }
+    catch {
+        return [pscustomobject]@{ classification = 'inconsistent'; state = $null; release_path = $null; code = 'state_path_reparse'; residue = @() }
+    }
+    if (-not (Test-Path -LiteralPath $Layout.InstallStatePath -PathType Leaf)) {
+        $residue = @(Get-ManagedResidueNames -Layout $Layout)
+        if ($residue.Count -eq 0) {
+            return [pscustomobject]@{ classification = 'clean_absent'; state = $null; release_path = $null; code = $null; residue = @() }
+        }
+        return [pscustomobject]@{ classification = 'inconsistent'; state = $null; release_path = $null; code = 'state_missing_with_residue'; residue = $residue }
+    }
+
+    try { $state = Get-InstallState -Layout $Layout }
+    catch {
+        return [pscustomobject]@{ classification = 'inconsistent'; state = $null; release_path = $null; code = 'state_invalid_json'; residue = @() }
+    }
+    if ($null -eq $state -or $state -is [string] -or $state -is [System.Array]) {
+        return [pscustomobject]@{ classification = 'inconsistent'; state = $null; release_path = $null; code = 'state_invalid_shape'; residue = @() }
+    }
+    $installedProperty = $state.PSObject.Properties['installed']
+    $enabledProperty = $state.PSObject.Properties['enabled']
+    if (-not $installedProperty -or $installedProperty.Value -isnot [bool] -or
+        -not $enabledProperty -or $enabledProperty.Value -isnot [bool]) {
+        return [pscustomobject]@{ classification = 'inconsistent'; state = $state; release_path = $null; code = 'state_invalid_lifecycle_flags'; residue = @() }
+    }
+    if (-not [bool]$installedProperty.Value) {
+        if ([bool]$enabledProperty.Value) {
+            return [pscustomobject]@{ classification = 'inconsistent'; state = $state; release_path = $null; code = 'state_enabled_without_install'; residue = @() }
+        }
+        $releaseProperty = $state.PSObject.Properties['release_path']
+        if ($releaseProperty -and $null -ne $releaseProperty.Value -and [string]$releaseProperty.Value) {
+            return [pscustomobject]@{ classification = 'inconsistent'; state = $state; release_path = $null; code = 'state_inactive_with_release'; residue = @() }
+        }
+        $critical = @(Get-CriticalManagedArtifactNames -Layout $Layout)
+        if ($critical.Count -gt 0) {
+            return [pscustomobject]@{ classification = 'inconsistent'; state = $state; release_path = $null; code = 'state_inactive_with_artifacts'; residue = $critical }
+        }
+        return [pscustomobject]@{ classification = 'valid'; state = $state; release_path = $null; code = $null; residue = @() }
+    }
+
+    try { $release = Resolve-ManagedReleasePointer -State $state -Layout $Layout }
+    catch {
+        $code = if ([bool]$enabledProperty.Value) { 'state_enabled_with_invalid_pointer' } else { 'state_invalid_release_pointer' }
+        return [pscustomobject]@{ classification = 'inconsistent'; state = $state; release_path = $null; code = $code; residue = @() }
+    }
+    [pscustomobject]@{ classification = 'valid'; state = $state; release_path = $release; code = $null; residue = @() }
+}
+
+function Get-SessionLifecycleDisposition {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][int]$Port
+    )
+    try { Assert-NoReparseAncestors -Path $Path }
+    catch { throw "Session state path is redirected; lifecycle state was preserved: $Path" }
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return [pscustomobject]@{ classification = 'unknown'; code = 'session_missing'; state = $null; port = $Port }
+    }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Session state path is not a regular file: $Path"
+    }
+    $session = Read-JsonFile -Path $Path
+    if ($null -eq $session -or $session -is [string] -or $session -is [System.Array]) {
+        throw "Session state is not a JSON object: $Path"
+    }
+    $schemaProperty = $session.PSObject.Properties['schemaVersion']
+    $stateProperty = $session.PSObject.Properties['state']
+    $injectionProperty = $session.PSObject.Properties['injection']
+    $portProperty = $session.PSObject.Properties['port']
+    if (-not $schemaProperty -or [string]$schemaProperty.Value -cne '1' -or
+        -not $stateProperty -or $stateProperty.Value -isnot [string] -or
+        -not $injectionProperty -or -not $portProperty) {
+        throw "Session state is missing required lifecycle fields: $Path"
+    }
+    $savedState = [string]$stateProperty.Value
+    if ($savedState -notin @('idle', 'discovering', 'connected', 'applied', 'removed', 'error')) {
+        throw "Session state has an invalid lifecycle value: $Path"
+    }
+    [int]$savedPort = 0
+    if (-not [int]::TryParse([string]$portProperty.Value, [ref]$savedPort) -or $savedPort -lt 1 -or $savedPort -gt 65535) {
+        throw "Session state has an invalid CDP port: $Path"
+    }
+    if ($savedPort -ne $Port) {
+        throw "Saved injection belongs to CDP port $($session.port), not requested port $Port."
+    }
+    if ($null -ne $injectionProperty.Value -and
+        ($injectionProperty.Value -is [string] -or $injectionProperty.Value -is [System.Array])) {
+        throw "Session state has an invalid injection field: $Path"
+    }
+    $classification = if ($savedState -eq 'applied' -or $null -ne $injectionProperty.Value) {
+        'active'
+    }
+    elseif ($savedState -eq 'removed' -and $null -eq $injectionProperty.Value) {
+        'explicitly_inactive'
+    }
+    else {
+        'unknown'
+    }
+    [pscustomobject]@{
+        classification = $classification
+        code = if ($classification -eq 'unknown') { "session_$savedState" } else { $null }
+        state = $savedState
+        port = $savedPort
+    }
+}
+
 function Test-SessionMayBeApplied {
     param(
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][int]$Port
     )
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-    $session = Read-JsonFile -Path $Path
-    $stateProperty = $session.PSObject.Properties['state']
-    $injectionProperty = $session.PSObject.Properties['injection']
-    $portProperty = $session.PSObject.Properties['port']
-    if (-not $stateProperty -or -not $injectionProperty -or -not $portProperty) {
-        throw "Session state is missing required lifecycle fields: $Path"
+    $disposition = Get-SessionLifecycleDisposition -Path $Path -Port $Port
+    return [bool]($disposition.classification -eq 'active')
+}
+
+function Write-InactiveSessionTombstone {
+    param(
+        [Parameter(Mandatory)]$Layout,
+        [Parameter(Mandatory)][int]$Port
+    )
+    Assert-OwnedDirectory -Path $Layout.Root -MarkerName $script:RootMarkerName -MarkerContent $script:RootMarkerContent
+    Assert-NoReparseAncestors -Path $Layout.Root
+    Assert-NoReparseAncestors -Path $Layout.SessionStatePath
+    if ((Test-Path -LiteralPath $Layout.SessionStatePath) -and
+        -not (Test-Path -LiteralPath $Layout.SessionStatePath -PathType Leaf)) {
+        throw 'Session state path is not a regular file; inactive tombstone was not written.'
     }
-    $active = ([string]$session.state -eq 'applied') -or ($null -ne $session.injection)
-    if ($active -and [int]$session.port -ne $Port) {
-        throw "Saved injection belongs to CDP port $($session.port), not requested port $Port."
+    $timestamp = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+    $tombstone = [ordered]@{
+        schemaVersion = 1
+        sessionId     = [Guid]::NewGuid().ToString()
+        command       = 'remove'
+        state         = 'removed'
+        platform      = 'win32'
+        port          = $Port
+        target        = $null
+        theme         = $null
+        injection     = $null
+        error         = $null
+        createdAt     = $timestamp
+        updatedAt     = $timestamp
     }
-    return [bool]$active
+    Write-JsonAtomic -Path $Layout.SessionStatePath -Value $tombstone
 }
 
 function Assert-InstalledState {
     param([Parameter(Mandatory)]$Layout)
-    $state = Get-InstallState -Layout $Layout
-    if (-not $state -or -not $state.installed) { throw 'Codex QQ Skin is not installed. Run install first.' }
-    if (-not $state.release_path -or -not $state.tree_sha256) { throw 'Install state has no active release fingerprint.' }
-    $release = Get-FullPath ([string]$state.release_path)
-    $releasesRoot = Get-FullPath $Layout.ReleasesRoot
-    $digest = Split-Path -Leaf $release
-    if ($digest -cnotmatch '^[0-9a-f]{64}$' -or
-        $release -ine (Join-Path $releasesRoot $digest) -or
-        [string]$state.tree_sha256 -cne $digest) {
-        throw 'Install state release fingerprint failed containment validation.'
+    $disposition = Get-InstallStateDisposition -Layout $Layout
+    if ($disposition.classification -eq 'clean_absent' -or
+        ($disposition.classification -eq 'valid' -and -not [bool]$disposition.state.installed)) {
+        throw 'Codex QQ Skin is not installed. Run install first.'
     }
-    [pscustomobject]@{ state = $state; release_path = $release }
+    if ($disposition.classification -ne 'valid') {
+        throw "Codex QQ Skin install state is inconsistent ($($disposition.code)); state and managed files were preserved."
+    }
+    [pscustomobject]@{ state = $disposition.state; release_path = $disposition.release_path }
 }
 
 function Invoke-InstallCommand {
@@ -1170,11 +1567,20 @@ function Invoke-InstallCommand {
     Assert-ExpectedSourceLayout -SourceRoot $source
     $digest = Get-ManagedTreeDigest -SourceRoot $source
     $releasePath = Join-Path $Layout.ReleasesRoot $digest.tree_sha256
-    $previous = Get-InstallState -Layout $Layout
+    $previousDisposition = Get-InstallStateDisposition -Layout $Layout
+    if ($previousDisposition.classification -eq 'inconsistent') {
+        throw "Refusing to install over inconsistent managed state ($($previousDisposition.code)); state and managed files were preserved."
+    }
+    $previous = if ($previousDisposition.classification -eq 'valid') { $previousDisposition.state } else { $null }
     $previousEnabled = [bool]($previous -and $previous.PSObject.Properties['enabled'] -and $previous.enabled)
-    if ($previousEnabled -and $previous.release_path -and
-        (Get-FullPath ([string]$previous.release_path)) -ine (Get-FullPath $releasePath)) {
-        throw 'The active skin must be restored before installing a different release.'
+    if ($previousEnabled) {
+        $activeVerification = Test-ManagedRelease -ReleasePath $previousDisposition.release_path -ExpectedTreeSha256 ([string]$previous.tree_sha256)
+        if (-not $activeVerification.ok) {
+            throw 'restore_required: The enabled active release failed verification. Run restore before install; the active release and state were preserved.'
+        }
+        if ($previousDisposition.release_path -ine (Get-FullPath $releasePath)) {
+            throw 'restore_required: The active skin must be restored before installing a different release.'
+        }
     }
     $app = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:([bool]$AppxManifestPath)
     if ($DryRun) {
@@ -1297,12 +1703,12 @@ function Invoke-StatusCommand {
         [string]$AppxManifestPath,
         [string]$PackageFamilyName
     )
-    $stateError = $null
-    try { $state = Get-InstallState -Layout $Layout } catch { $state = $null; $stateError = $_.Exception.Message }
+    $disposition = Get-InstallStateDisposition -Layout $Layout
+    $state = if ($disposition.classification -eq 'valid') { $disposition.state } else { $null }
     $verified = $false
     $verification = $null
-    if ($state -and $state.installed -and $state.release_path) {
-        $verification = Test-ManagedRelease -ReleasePath ([string]$state.release_path) -ExpectedTreeSha256 ([string]$state.tree_sha256)
+    if ($state -and $state.installed -and $disposition.release_path) {
+        $verification = Test-ManagedRelease -ReleasePath $disposition.release_path -ExpectedTreeSha256 ([string]$state.tree_sha256)
         $verified = [bool]$verification.ok
         if ($state.port) { $Port = [int]$state.port }
     }
@@ -1310,20 +1716,40 @@ function Invoke-StatusCommand {
     try { $package = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:([bool]$AppxManifestPath) }
     catch { $packageError = $_.Exception.Message }
     $probe = Test-CdpEndpoint -Port $Port -ExpectedExecutable $(if ($package) { $package.executable } else { $null })
+    $cdpState = Get-CdpProbeState -Probe $probe
     $session = $null
-    try { $session = Read-JsonFile -Path $Layout.SessionStatePath } catch { }
+    $sessionError = $null
+    if (Test-Path -LiteralPath $Layout.SessionStatePath -PathType Leaf) {
+        try {
+            $rawSession = Read-JsonFile -Path $Layout.SessionStatePath
+            $session = ConvertTo-CorePublicSummary -Value $rawSession
+        }
+        catch { $sessionError = 'session_state_invalid' }
+    }
+    $stateHealthy = $disposition.classification -ne 'inconsistent'
+    if ($state -and $state.installed -and -not $verified) { $stateHealthy = $false }
+    if ($sessionError -or ($session -and -not $session.ok)) { $stateHealthy = $false }
+    $warningCodes = @(
+        $disposition.code,
+        $(if ($state -and $state.installed -and -not $verified) { 'managed_release_invalid' }),
+        $sessionError,
+        $(if ($packageError) { 'codex_package_unavailable' })
+    ) | Where-Object { $_ }
     [pscustomobject][ordered]@{
-        schema_version = 1; ok = $true; command = 'status'; installed = [bool]($state -and $state.installed)
+        schema_version = 1; ok = [bool]$stateHealthy; command = 'status'; installed = [bool]($state -and $state.installed)
         enabled = [bool]($state -and $state.enabled); verified = $verified; install_root = $Layout.Root
-        release_path = if ($state) { $state.release_path } else { $null }; tree_sha256 = if ($state) { $state.tree_sha256 } else { $null }
-        port = $Port; bind_address = '127.0.0.1'; listener_responding = [bool]$probe.listener_present
+        state_classification = $disposition.classification; state_issue = $disposition.code
+        release_path = if ($disposition.classification -eq 'valid') { $disposition.release_path } else { $null }
+        tree_sha256 = if ($state) { $state.tree_sha256 } else { $null }
+        port = $Port; bind_address = '127.0.0.1'; cdp_state = $cdpState
+        listener_present = [bool]$probe.listener_present; listener_responding = [bool]$probe.listener_present
         listener_absent = [bool]$probe.listener_absent; http_responding = [bool]$probe.http_responding
         cdp_trusted = [bool]$probe.trusted; cdp_ready = [bool]$probe.ready
         app_found = [bool]$package; aumid = if ($package) { $package.aumid } else { $null }
         package_version = if ($package) { $package.package_version } else { $null }
         version_certified = [bool]($package -and $package.version_certified)
         warning = if ($package) { $package.warning } else { $null }
-        session = $session; verification = $verification; warnings = @($stateError, $packageError | Where-Object { $_ })
+        session = $session; verification = $verification; warnings = @($warningCodes)
     }
 }
 
@@ -1360,15 +1786,19 @@ function Invoke-DoctorCommand {
         $checks.Add([pscustomobject]@{ name = 'managed_release'; ok = [bool]$verification.ok; detail = if ($verification.ok) { "$($verification.checked_files) files verified" } else { $verification.errors -join '; ' } })
     }
     catch {
-        $state = $null
-        $stateReadable = $true
-        try { $state = Get-InstallState -Layout $Layout } catch { $stateReadable = $false }
-        $optional = (-not (Test-Path -LiteralPath $Layout.InstallStatePath -PathType Leaf)) -or
-            ($stateReadable -and $state -and $state.PSObject.Properties['installed'] -and -not [bool]$state.installed)
+        $stateDisposition = Get-InstallStateDisposition -Layout $Layout
+        $optional = $stateDisposition.classification -eq 'clean_absent' -or
+            ($stateDisposition.classification -eq 'valid' -and -not [bool]$stateDisposition.state.installed)
         $checks.Add([pscustomobject]@{ name = 'managed_release'; ok = $false; optional = [bool]$optional; detail = $_.Exception.Message })
     }
     $probe = Test-CdpEndpoint -Port $Port -ExpectedExecutable $(if ($package) { $package.executable } else { $null })
-    $checks.Add([pscustomobject]@{ name = 'cdp_endpoint'; ok = [bool]$probe.ready; optional = $true; detail = if ($probe.ready) { $probe.websocket_url } else { 'not running (normal before start)' } })
+    $cdpState = Get-CdpProbeState -Probe $probe
+    $cdpDetail = switch ($cdpState) {
+        'ready' { "trusted loopback CDP endpoint on 127.0.0.1:$Port" }
+        'absent' { 'not running (normal before start)' }
+        default { "port is occupied or cannot be proven inactive; start will fail closed on 127.0.0.1:$Port" }
+    }
+    $checks.Add([pscustomobject]@{ name = 'cdp_endpoint'; state = $cdpState; ok = [bool]$probe.ready; optional = [bool]($cdpState -eq 'absent'); detail = $cdpDetail })
     $requiredFailures = @($checks | Where-Object {
         $optionalProperty = $_.PSObject.Properties['optional']
         -not $_.ok -and -not ($optionalProperty -and $_.optional)
@@ -1397,6 +1827,7 @@ function Invoke-RestoreCommand {
     $installed = Assert-InstalledState -Layout $Layout
     $verification = Test-ManagedRelease -ReleasePath $installed.release_path -ExpectedTreeSha256 ([string]$installed.state.tree_sha256)
     if ($installed.state.port) { $Port = [int]$installed.state.port }
+    $sessionDisposition = Get-SessionLifecycleDisposition -Path $Layout.SessionStatePath -Port $Port
     $probe = Test-CdpEndpoint -Port $Port
     if (-not $verification.ok) {
         if (-not $probe.listener_absent) {
@@ -1409,6 +1840,7 @@ function Invoke-RestoreCommand {
                 cdp_listener_retained = $false; restart_required = $false; warning = 'Managed release is corrupt; restore will only clear inactive state after confirming CDP is absent.'
             }
         }
+        Write-InactiveSessionTombstone -Layout $Layout -Port $Port
         $corruptState = $installed.state
         $corruptState | Add-Member -MemberType NoteProperty -Name enabled -Value $false -Force
         $corruptState | Add-Member -MemberType NoteProperty -Name last_restored_at -Value (Get-UtcTimestamp) -Force
@@ -1427,11 +1859,17 @@ function Invoke-RestoreCommand {
     if (-not $probe.ready -and -not $probe.listener_absent) {
         throw "Refusing to alter restore state while CDP port ${Port} is present or cannot be verified: $($probe.binding_error) State and engine were preserved."
     }
-    $sessionActive = Test-SessionMayBeApplied -Path $Layout.SessionStatePath -Port $Port
-    $shouldRemove = ([bool]$installed.state.enabled -or $sessionActive) -and [bool]$probe.ready
+    if ($probe.ready -and $sessionDisposition.classification -eq 'unknown') {
+        throw "Refusing to restore while trusted CDP is live because saved session lifecycle is unknown ($($sessionDisposition.code)). State and engine were preserved."
+    }
+    if ($probe.ready -and [bool]$installed.state.enabled -and $sessionDisposition.classification -eq 'explicitly_inactive') {
+        throw 'Refusing to restore enabled state while trusted CDP is live because the saved session is explicitly inactive. State and engine were preserved.'
+    }
+    $shouldRemove = [bool]($probe.ready -and $sessionDisposition.classification -eq 'active')
     if ($DryRun) {
         return [pscustomobject][ordered]@{
             schema_version = 1; ok = $true; command = 'restore'; dry_run = $true; port = $Port; would_remove = $shouldRemove
+            session_lifecycle = $sessionDisposition.classification
             normal_restart_performed = $false; cdp_listener_retained = [bool]$probe.ready; restart_required = [bool]$probe.ready
             warning = if ($probe.ready) { 'The skin can be removed live, but Codex must be quit and reopened normally to close the CDP listener.' } else { $null }
         }
@@ -1443,12 +1881,16 @@ function Invoke-RestoreCommand {
         }
         $engine = Invoke-CoreCli -Action remove -Package $package -ReleasePath $installed.release_path -SessionStatePath $Layout.SessionStatePath -Port $Port
     }
+    if ($probe.listener_absent -and $sessionDisposition.classification -ne 'explicitly_inactive') {
+        Write-InactiveSessionTombstone -Layout $Layout -Port $Port
+    }
     $state = $installed.state
     $state | Add-Member -MemberType NoteProperty -Name enabled -Value $false -Force
     $state | Add-Member -MemberType NoteProperty -Name last_restored_at -Value (Get-UtcTimestamp) -Force
     Write-JsonAtomic -Path $Layout.InstallStatePath -Value $state
     [pscustomobject][ordered]@{
         schema_version = 1; ok = $true; command = 'restore'; dry_run = $false; already_inactive = [bool]($probe.listener_absent -and -not $shouldRemove); engine = $engine
+        session_lifecycle = if ($probe.listener_absent) { 'explicitly_inactive' } else { $sessionDisposition.classification }
         normal_restart_performed = $false; cdp_listener_retained = [bool]$probe.ready; restart_required = [bool]$probe.ready
         warning = if ($probe.ready) { 'Quit Codex and reopen it normally to close the verified CDP listener.' } else { $null }
     }
@@ -1476,9 +1918,35 @@ function Invoke-UninstallCommand {
         [string]$AppxManifestPath,
         [string]$PackageFamilyName
     )
-    $state = Get-InstallState -Layout $Layout
-    if (-not $state -or -not $state.installed) {
+    $disposition = Get-InstallStateDisposition -Layout $Layout
+    if ($disposition.classification -eq 'clean_absent') {
         return [pscustomobject][ordered]@{ schema_version = 1; ok = $true; command = 'uninstall'; dry_run = [bool]$DryRun; already_uninstalled = $true }
+    }
+    if ($disposition.classification -ne 'valid') {
+        throw "Refusing to uninstall inconsistent managed state ($($disposition.code)); state and managed files were preserved."
+    }
+    $state = $disposition.state
+    if (-not [bool]$state.installed) {
+        $statePort = if ($state.PSObject.Properties['port'] -and $state.port) { [int]$state.port } else { $Port }
+        $sessionDisposition = Get-SessionLifecycleDisposition -Path $Layout.SessionStatePath -Port $statePort
+        $probe = Test-CdpEndpoint -Port $statePort
+        if (-not $probe.listener_absent) {
+            $package = Resolve-CodexPackageInfo -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -AllowFixture:([bool]$AppxManifestPath)
+            $probe = Test-CdpEndpoint -Port $statePort -ExpectedExecutable $package.executable
+        }
+        if (-not $probe.ready -and -not $probe.listener_absent) {
+            throw "Refusing to report an inactive uninstall while CDP port ${statePort} is present or cannot be verified. State was preserved."
+        }
+        if ($probe.ready -and $sessionDisposition.classification -ne 'explicitly_inactive') {
+            throw "Refusing to report an inactive uninstall while trusted CDP is live and saved session lifecycle is $($sessionDisposition.classification). State was preserved."
+        }
+        if ($probe.listener_absent -and -not $DryRun -and $sessionDisposition.classification -ne 'explicitly_inactive') {
+            Write-InactiveSessionTombstone -Layout $Layout -Port $statePort
+        }
+        return [pscustomobject][ordered]@{
+            schema_version = 1; ok = $true; command = 'uninstall'; dry_run = [bool]$DryRun
+            already_inactive = $true; diagnostic_state_retained = $true; session_lifecycle = if ($probe.listener_absent) { 'explicitly_inactive' } else { $sessionDisposition.classification }
+        }
     }
     $restore = Invoke-RestoreCommand -Layout $Layout -Port $Port -AppxManifestPath $AppxManifestPath -PackageFamilyName $PackageFamilyName -DryRun:$DryRun
     $engineRoot = Assert-SafeManagedPath -Path $Layout.EngineRoot -ExpectedLeaf 'engine'
@@ -1519,9 +1987,15 @@ function Invoke-PurgeCommand {
     $root = Assert-SafeManagedPath -Path $Layout.Root -ExpectedLeaf $script:ProductName
     $state = Get-InstallState -Layout $Layout
     $port = if ($state -and $state.PSObject.Properties['port'] -and $state.port) { [int]$state.port } else { 9229 }
-    $sessionActive = Test-SessionMayBeApplied -Path $Layout.SessionStatePath -Port $port
-    if ([bool]($state -and $state.PSObject.Properties['enabled'] -and $state.enabled) -or $sessionActive) {
+    $sessionDisposition = Get-SessionLifecycleDisposition -Path $Layout.SessionStatePath -Port $port
+    if ([bool]($state -and $state.PSObject.Properties['enabled'] -and $state.enabled)) {
         throw 'Refusing to purge enabled or possibly applied skin state. Run restore (or uninstall) successfully before purge; state and engine were preserved.'
+    }
+    $expectedExecutable = if ($state -and $state.PSObject.Properties['executable'] -and $state.executable) { [string]$state.executable } else { $null }
+    $probe = Test-CdpEndpoint -Port $port -ExpectedExecutable $expectedExecutable
+    if (-not [bool]$probe.listener_absent) {
+        $probeState = Get-CdpProbeState -Probe $probe
+        throw "Refusing to purge while CDP port ${port} is $probeState; only confirmed listener absence permits purge. State and engine were preserved."
     }
     if ($DryRun) {
         return [pscustomobject][ordered]@{
@@ -1532,6 +2006,9 @@ function Invoke-PurgeCommand {
     Confirm-Purge -Yes:$Yes -Confirm $Confirm | Out-Null
     Assert-OwnedDirectory -Path $root -MarkerName $script:RootMarkerName -MarkerContent $script:RootMarkerContent
     Assert-NoReparsePoints -Path $root
+    if ((Test-Path -LiteralPath $root -PathType Container) -and $sessionDisposition.classification -ne 'explicitly_inactive') {
+        Write-InactiveSessionTombstone -Layout $Layout -Port $port
+    }
     Remove-WindowsLaunchers -Layout $Layout
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
     [pscustomobject][ordered]@{ schema_version = 1; ok = $true; command = 'purge'; dry_run = $false; removed = $root }
