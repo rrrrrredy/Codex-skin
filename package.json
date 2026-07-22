@@ -5,8 +5,9 @@
   "type": "module",
   "description": "A clean-room QQ 2006 Classic skin and cross-platform launcher for Codex Desktop.",
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19.0"
   },
+  "packageManager": "pnpm@11.9.0",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",

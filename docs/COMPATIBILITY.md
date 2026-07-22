@@ -1,9 +1,9 @@
 # 兼容性
 
-| 平台                            | fixture 版本标记        | 身份与路径硬检查                                                                                                                                                                            | 证据状态                                                                                                                                           |
-| ------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows 10 17763+ x64 / arm64   | `26.715.4045.0` fixture | Package name `OpenAI.Codex`、PFN `OpenAI.Codex_2p2nqsd0c76g0`、Store/Ok 状态、Appx manifest 与包管理器版本一致、AUMID、包内 executable 与路径包含                                           | 隔离 fixture 92/92；本机 `26.715.7063.0` doctor 通过；19 文件最小 payload 已做 fixture/digest 验证；真实启用/恢复未闭环                            |
-| macOS 14+ Apple Silicon / Intel | `26.715.4045` fixture   | `Codex.app` 或 `ChatGPT.app`、Info.plist、bundle/签名 Identifier `com.openai.codex`、Team ID `2DC432GLL2`、codesign、Gatekeeper、非重定向 executable；多候选时拒绝猜测并要求 `--app-bundle` | Bash 语法、18 文件最小清单与完整隔离生命周期 fixture 通过；fixture 在 Windows Git Bash 的临时假应用上执行，仍无真实 macOS 应用、窗口或生命周期证据 |
+| 平台                            | fixture 版本标记        | 身份与路径硬检查                                                                                                                                                                            | 证据状态                                                                                                                                                      |
+| ------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Windows 10 17763+ x64 / arm64   | `26.715.4045.0` fixture | Package name `OpenAI.Codex`、PFN `OpenAI.Codex_2p2nqsd0c76g0`、Store/Ok 状态、Appx manifest 与包管理器版本一致、AUMID、包内 executable 与路径包含                                           | 隔离 fixture 139/139；`509d506` 在本机 `26.715.7063.0` 完成 19 文件零写入 dry-run；当前 `26.715.8383.0` 只有带摘要的只读 `app.asar` 合同；真实启用/恢复未闭环 |
+| macOS 14+ Apple Silicon / Intel | `26.715.4045` fixture   | `Codex.app` 或 `ChatGPT.app`、Info.plist、bundle/签名 Identifier `com.openai.codex`、Team ID `2DC432GLL2`、codesign、Gatekeeper、非重定向 executable；多候选时拒绝猜测并要求 `--app-bundle` | Bash 语法、18 文件最小清单与完整隔离生命周期 fixture 通过；fixture 在 Windows Git Bash 的临时假应用上执行，仍无真实 macOS 应用、窗口或生命周期证据            |
 
 fixture 版本标记只决定结构化输出中的 `version_certified` 与 warning，不是实机兼容证明或启动授权。未知版本如果仍来自通过上述硬检查的官方应用，可以继续 doctor、dry-run、install 和 start；真正应用皮肤前还必须通过 listener 进程归属和实时页面指纹。反之，即使版本号命中标记，身份、签名或运行时检查失败也会立即停止。
 
@@ -27,4 +27,4 @@ fixture 版本标记只决定结构化输出中的 `version_certified` 与 warni
 
 当前桌面分发形态与 macOS 最低版本依据 OpenAI 官方资料；脚本仍会在每次运行时重新验证本机实际身份、版本与签名。fixture 中的 `CODEX_SKIN_PLATFORM_TEST` 只用于隔离测试，不属于兼容证据，也不得用于用户安装。
 
-官方依据：[迁移到新版 ChatGPT Desktop](https://help.openai.com/en/articles/20001276/)、[macOS 下载与系统要求](https://help.openai.com/en/articles/9275200-downloading-the-chatgpt-macos-app)、[Windows 应用要求](https://help.openai.com/en/articles/9982051-using-the-chatgpt-windows-app)。
+官方客户端依据：[macOS 系统要求](https://help.openai.com/en/articles/9395554-what-are-the-system-requirements-for-the-chatgpt-macos-app)、[Windows 应用要求](https://help.openai.com/en/articles/9982051-using-the-chatgpt-windows-app)。这些是 OpenAI 客户端的系统要求，不等于本皮肤已经完成对应平台的实机验收。

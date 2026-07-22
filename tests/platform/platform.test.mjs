@@ -39,6 +39,15 @@ test("platform launchers preserve the signed app and use loopback CDP", async ()
   assert.match(windows, /Runtime Codex DOM fingerprinting/);
   assert.match(windows, /live_identity_receipt/);
   assert.match(windows, /listener_responding/);
+  assert.match(windows, /listener_present/);
+  assert.match(windows, /Get-NetTCPConnection -State Listen -ErrorAction Stop/);
+  assert.doesNotMatch(windows, /Get-NetTCPConnection -State Listen -LocalPort/);
+  assert.match(windows, /\$postBinding = Test-CdpLoopbackBinding/);
+  assert.match(windows, /cdp_state/);
+  assert.match(
+    windows,
+    /port is occupied or cannot be proven inactive; start will fail closed/,
+  );
   assert.match(windows, /cdp_trusted/);
   assert.match(windows, /resources\\app\.asar/);
   assert.match(windows, /--trusted-file-root/);
@@ -118,7 +127,6 @@ test(
         timeout: 280_000,
         env: {
           ...process.env,
-          CODEX_SKIN_SCRATCH_ROOT: os.tmpdir(),
           CODEX_SKIN_PLATFORM_TEST: "1",
         },
       });

@@ -29,6 +29,31 @@ type PlatformVariant = {
   screenshotEnvironment: string;
 };
 
+type ExpectedContractRole =
+  | "generic"
+  | "select"
+  | "search"
+  | "composer-input"
+  | "nav-new"
+  | "nav-projects"
+  | "nav-chats"
+  | "nav-scheduled"
+  | "nav-plugins"
+  | "nav-sites"
+  | "nav-pull-requests"
+  | "terminal"
+  | "review"
+  | "browser"
+  | "computer-use"
+  | "settings"
+  | "approval-allow"
+  | "approval-deny"
+  | "attachment"
+  | "image"
+  | "context"
+  | "model"
+  | "stop";
+
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(testDirectory, "../..");
 const themeRoot = path.join(repositoryRoot, "themes", "qq-2006");
@@ -56,6 +81,117 @@ const platformVariants: PlatformVariant[] = [
     screenshotEnvironment: "CODEX_SKIN_THEME_MACOS_SCREENSHOT_PATH",
   },
 ];
+
+const expectedContractRoles = {
+  "toggle-sidebar": "generic",
+  "open-editor": "generic",
+  "open-terminal": "terminal",
+  "open-review": "review",
+  "open-browser": "browser",
+  "open-computer": "computer-use",
+  "open-settings": "settings",
+  "more-trigger": "generic",
+  "nav-new": "nav-new",
+  "nav-projects": "nav-projects",
+  "nav-chats": "nav-chats",
+  "nav-scheduled": "nav-scheduled",
+  "nav-plugins": "nav-plugins",
+  "nav-sites": "nav-sites",
+  "nav-pull-requests": "nav-pull-requests",
+  "copy-code": "generic",
+  "stop-tool": "stop",
+  "approve-once": "approval-allow",
+  "deny-command": "approval-deny",
+  "open-commands": "generic",
+  "open-slash-commands": "generic",
+  "add-goal": "generic",
+  "toggle-plan-mode": "generic",
+  "attach-chrome": "browser",
+  "open-visualizations": "generic",
+  "run-web-search": "generic",
+  "generate-image": "image",
+  "open-appshots": "generic",
+  "open-codex-micro": "generic",
+  "composer-input": "composer-input",
+  "attach-file": "attachment",
+  "attach-image": "image",
+  "attach-context": "context",
+  "environment-mode": "select",
+  "model-trigger": "model",
+  "generation-toggle": "stop",
+  "model-sol": "generic",
+  "model-terra": "generic",
+  "more-pin": "generic",
+  "more-archive": "generic",
+  "terminal-run": "generic",
+  "terminal-clear": "generic",
+  "terminal-close": "terminal",
+  "review-scope": "generic",
+  "review-comment": "generic",
+  "review-stage": "generic",
+  "review-close": "review",
+  "browser-allow": "approval-allow",
+  "browser-screenshot": "generic",
+  "browser-close": "browser",
+  "computer-allow": "approval-allow",
+  "computer-close": "computer-use",
+  "settings-theme": "generic",
+  "settings-appearance-theme": "select",
+  "settings-notifications": "generic",
+  "settings-general": "settings",
+  "settings-profile": "generic",
+  "settings-invite": "generic",
+  "settings-shortcuts": "generic",
+  "settings-shortcut-search": "search",
+  "settings-pets": "generic",
+  "settings-browser": "browser",
+  "settings-site-allow": "approval-allow",
+  "settings-site-block": "generic",
+  "settings-computer": "computer-use",
+  "settings-system-permissions": "generic",
+  "settings-personalization": "generic",
+  "settings-custom-instructions": "generic",
+  "settings-suggested": "generic",
+  "settings-memories": "generic",
+  "settings-memory-manage": "generic",
+  "settings-archived": "generic",
+  "settings-unarchive": "generic",
+  "settings-popout": "settings",
+  "settings-close": "settings",
+} as const satisfies Record<
+  (typeof contractControlIds)[number],
+  ExpectedContractRole
+>;
+
+const expectedRendererControlSelectors = [
+  "button",
+  "a[href]",
+  "input:not([type='hidden'])",
+  "textarea",
+  "select",
+  "summary",
+  "area[href]",
+  "[contenteditable='']",
+  "[contenteditable='true']",
+  "[contenteditable='plaintext-only']",
+  "[role='button']",
+  "[role='link']",
+  "[role='menuitem']",
+  "[role='menuitemcheckbox']",
+  "[role='menuitemradio']",
+  "[role='tab']",
+  "[role='switch']",
+  "[role='checkbox']",
+  "[role='radio']",
+  "[role='combobox']",
+  "[role='searchbox']",
+  "[role='textbox']",
+  "[role='option']",
+  "[role='slider']",
+  "[role='spinbutton']",
+  "[role='treeitem']",
+  "[tabindex]:not([tabindex='-1'])",
+] as const;
 
 function containedThemePath(relativePath: string): string {
   const resolved = path.resolve(themeRoot, relativePath);
@@ -168,6 +304,7 @@ async function mountFormalTheme(
         `"use strict"; return (${renderer});`,
       )() as (themeApi: typeof api) => {
         dispose(): void;
+        nativeControlSelector: string;
         refresh(): void;
       };
       const controller = rendererFactory(api);
@@ -178,6 +315,7 @@ async function mountFormalTheme(
             disposed = true;
             controller.dispose();
           },
+          nativeControlSelector: controller.nativeControlSelector,
           refresh: controller.refresh,
         }),
       });
@@ -238,6 +376,161 @@ async function expectEveryContractControlExercised(page: Page) {
   }
 }
 
+function parseCssColor(value: string): [number, number, number] {
+  const hex = value.trim().match(/^#([\da-f]{6})$/i)?.[1];
+  if (hex) {
+    return [
+      Number.parseInt(hex.slice(0, 2), 16),
+      Number.parseInt(hex.slice(2, 4), 16),
+      Number.parseInt(hex.slice(4, 6), 16),
+    ];
+  }
+  const channels = value
+    .match(/\d+(?:\.\d+)?/g)
+    ?.slice(0, 3)
+    .map(Number);
+  if (!channels || channels.length !== 3) {
+    throw new Error(`Unsupported computed colour: ${value}`);
+  }
+  return channels as [number, number, number];
+}
+
+function contrastRatio(
+  left: [number, number, number],
+  right: [number, number, number],
+) {
+  const luminance = (colour: [number, number, number]) => {
+    const linear = colour.map((channel) => {
+      const normalized = channel / 255;
+      return normalized <= 0.04045
+        ? normalized / 12.92
+        : ((normalized + 0.055) / 1.055) ** 2.4;
+    });
+    return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+  };
+  const brighter = Math.max(luminance(left), luminance(right));
+  const darker = Math.min(luminance(left), luminance(right));
+  return (brighter + 0.05) / (darker + 0.05);
+}
+
+async function expectAccessibleFocusIndicator(page: Page) {
+  const representativeControl = page.locator("#toggle-sidebar");
+  await representativeControl.focus();
+  const normal = await representativeControl.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const rootStyle = getComputedStyle(document.documentElement);
+    return {
+      focusDark: rootStyle.getPropertyValue("--qq06-focus-dark").trim(),
+      focusLight: rootStyle.getPropertyValue("--qq06-focus-light").trim(),
+      outlineColor: style.outlineColor,
+      outlineOffset: style.outlineOffset,
+      outlineStyle: style.outlineStyle,
+      outlineWidth: style.outlineWidth,
+      boxShadow: style.boxShadow,
+      surfaces: [
+        "#ffffff",
+        rootStyle.getPropertyValue("--qq06-blue-1").trim(),
+        rootStyle.getPropertyValue("--qq06-blue-5").trim(),
+      ],
+    };
+  });
+
+  expect(normal.outlineStyle).toBe("solid");
+  expect(normal.outlineWidth).toBe("3px");
+  expect(normal.outlineOffset).toBe("2px");
+  expect(normal.boxShadow).not.toBe("none");
+  const darkRing = parseCssColor(normal.outlineColor);
+  const lightRing = parseCssColor(normal.boxShadow);
+  expect(darkRing).toEqual(parseCssColor(normal.focusDark));
+  expect(lightRing).toEqual(parseCssColor(normal.focusLight));
+  expect(contrastRatio(darkRing, lightRing)).toBeGreaterThanOrEqual(3);
+  for (const surface of normal.surfaces) {
+    const surfaceColour = parseCssColor(surface);
+    expect(
+      Math.max(
+        contrastRatio(darkRing, surfaceColour),
+        contrastRatio(lightRing, surfaceColour),
+      ),
+      `dual focus ring must retain at least 3:1 contrast on ${surface}`,
+    ).toBeGreaterThanOrEqual(3);
+  }
+
+  await page.emulateMedia({ forcedColors: "active" });
+  await representativeControl.focus();
+  const forced = await representativeControl.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return {
+      boxShadow: style.boxShadow,
+      forcedColorAdjust: style.forcedColorAdjust,
+      outlineColor: style.outlineColor,
+      outlineOffset: style.outlineOffset,
+      outlineStyle: style.outlineStyle,
+      outlineWidth: style.outlineWidth,
+    };
+  });
+  expect(forced.forcedColorAdjust).toBe("auto");
+  expect(forced.outlineStyle).toBe("solid");
+  expect(forced.outlineWidth).toBe("3px");
+  expect(forced.outlineOffset).toBe("2px");
+  expect(forced.outlineColor).not.toMatch(
+    /rgba?\(0(?:,|\s)+0(?:,|\s)+0(?:,|\s)+0\)/,
+  );
+  expect(forced.boxShadow).toBe("none");
+  await page.emulateMedia({ forcedColors: "none" });
+}
+
+async function expectSkinOwnedDomNonInteractive(page: Page) {
+  const guard = await page.evaluate(() => {
+    const harness = (
+      window as typeof window & {
+        __CODEX_SKIN_THEME_HARNESS__?: {
+          nativeControlSelector: string;
+        };
+      }
+    ).__CODEX_SKIN_THEME_HARNESS__;
+    if (!harness?.nativeControlSelector) {
+      throw new Error("Theme harness did not expose its native selector");
+    }
+    const nativeControlSelector = harness.nativeControlSelector;
+    const ownedSelector =
+      `[data-codex-skin-owned]:is(${nativeControlSelector}), ` +
+      `[data-codex-skin-owned] :is(${nativeControlSelector})`;
+    const shippedOwnedInteractiveCount =
+      document.querySelectorAll(ownedSelector).length;
+
+    const probe = document.createElement("div");
+    probe.dataset.codexSkinOwned = "selector-contract-probe";
+    const summary = document.createElement("summary");
+    const map = document.createElement("map");
+    const area = document.createElement("area");
+    area.href = "#selector-contract-probe";
+    map.append(area);
+    const editable = document.createElement("div");
+    editable.setAttribute("contenteditable", "plaintext-only");
+    const ariaControl = document.createElement("div");
+    ariaControl.setAttribute("role", "slider");
+    const tabStop = document.createElement("div");
+    tabStop.tabIndex = 0;
+    probe.append(summary, map, editable, ariaControl, tabStop);
+    document.body.append(probe);
+    const probeMatches = document.querySelectorAll(ownedSelector).length;
+    probe.remove();
+
+    return {
+      probeMatches,
+      selectors: nativeControlSelector.split(","),
+      shippedOwnedInteractiveCount,
+    };
+  });
+
+  expect(guard.selectors).toEqual([...expectedRendererControlSelectors]);
+  expect(guard.probeMatches).toBe(5);
+  expect(
+    guard.shippedOwnedInteractiveCount,
+    "the shipped skin may decorate native controls but must not create a second interactive control layer",
+  ).toBe(0);
+}
+
 async function exerciseEveryNativeSurface(
   page: Page,
   { narrow = false }: { narrow?: boolean } = {},
@@ -249,6 +542,22 @@ async function exerciseEveryNativeSurface(
   await expect(sidebarTrigger).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.locator("#open-editor")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(sidebarTrigger).toBeFocused();
+  const initialSidebarState = await sidebar.getAttribute("data-open");
+  await page.keyboard.press("Space");
+  await expect(sidebar).toHaveAttribute(
+    "data-open",
+    initialSidebarState === "true" ? "false" : "true",
+  );
+  await page.keyboard.press("Space");
+  await expect(sidebar).toHaveAttribute("data-open", initialSidebarState!);
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#open-editor")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#editor-status")).toHaveText(
+    "编辑器：已请求打开当前文件",
+  );
 
   if (narrow) {
     await expect(sidebar).toHaveAttribute("data-open", "false");
@@ -306,6 +615,27 @@ async function exerciseEveryNativeSurface(
   await expect(page.locator("#approval-status")).toHaveText("已拒绝");
   await page.locator("#approve-once").click();
   await expect(page.locator("#approval-status")).toHaveText("已允许一次");
+
+  const capabilityStates = [
+    ["open-commands", "能力：Commands 已打开"],
+    ["open-slash-commands", "能力：Slash commands 已打开"],
+    ["add-goal", "能力：Goal 已添加"],
+    ["toggle-plan-mode", "能力：Plan mode 已启用"],
+    ["attach-chrome", "能力：Google Chrome 已附加"],
+    ["open-visualizations", "能力：Visualizations 已打开"],
+    ["run-web-search", "能力：Web search 已运行"],
+    ["generate-image", "能力：Image generation 已启动"],
+    ["open-appshots", "能力：Appshots 已打开"],
+    ["open-codex-micro", "能力：Codex Micro 已打开"],
+  ] as const;
+  for (const [id, status] of capabilityStates) {
+    await page.locator(`#${id}`).click();
+    await expect(page.locator("#capability-status")).toHaveText(status);
+  }
+  await expect(page.locator("#toggle-plan-mode")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 
   const composer = page.locator("#composer-input");
   await composer.fill("验证合成原生面在 QQ 皮肤下仍可交互");
@@ -399,6 +729,11 @@ async function exerciseEveryNativeSurface(
   );
   await page.locator("#review-close").click();
   await expect(page.locator("#review-panel")).toBeHidden();
+  await expect(page.locator("#open-review")).toBeFocused();
+  await page.locator("#open-review").click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#review-panel")).toBeHidden();
+  await expect(page.locator("#open-review")).toBeFocused();
 
   await page.locator("#open-browser").click();
   await expectPortalInsideViewport(page, "browser-panel");
@@ -413,10 +748,19 @@ async function exerciseEveryNativeSurface(
   );
   await page.locator("#browser-close").click();
   await expect(page.locator("#browser-panel")).toBeHidden();
+  await expect(page.locator("#open-browser")).toBeFocused();
+  await page.locator("#open-browser").click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#browser-panel")).toBeHidden();
+  await expect(page.locator("#open-browser")).toBeFocused();
 
   await page.locator("#open-computer").click();
   await expectPortalInsideViewport(page, "computer-modal");
   await expect(page.locator("#computer-backdrop")).toBeVisible();
+  await expect(page.locator("#computer-allow")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.locator("#computer-close")).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(page.locator("#computer-allow")).toBeFocused();
   await page.locator("#computer-allow").click();
   await expect(page.locator("#computer-status")).toHaveText(
@@ -425,11 +769,29 @@ async function exerciseEveryNativeSurface(
   await page.locator("#computer-close").click();
   await expect(page.locator("#computer-modal")).toBeHidden();
   await expect(page.locator("#computer-backdrop")).toBeHidden();
+  await expect(page.locator("#open-computer")).toBeFocused();
+  await page.locator("#open-computer").click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#computer-modal")).toBeHidden();
+  await expect(page.locator("#computer-backdrop")).toBeHidden();
+  await expect(page.locator("#open-computer")).toBeFocused();
 
   const settingsTrigger = page.locator("#open-settings");
   await settingsTrigger.click();
   await expectPortalInsideViewport(page, "settings-modal");
   await expect(page.locator("#settings-backdrop")).toBeVisible();
+  await expect(page.locator("#settings-theme")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.locator("#settings-close")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#settings-theme")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#settings-appearance-theme")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#settings-notifications")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.locator("#settings-appearance-theme")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
   await expect(page.locator("#settings-theme")).toBeFocused();
   await page.locator("#settings-theme").click();
   await expect(page.locator("#settings-theme")).toHaveAttribute(
@@ -445,6 +807,31 @@ async function exerciseEveryNativeSurface(
     "aria-pressed",
     "true",
   );
+  await page.locator("#settings-appearance-theme").selectOption("dark");
+  await expect(page.locator("#settings-status")).toHaveText(
+    "设置：Appearance dark",
+  );
+  await page.locator("#settings-shortcut-search").fill("terminal");
+  await expect(page.locator("#settings-status")).toHaveText(
+    "设置：Shortcut search terminal",
+  );
+  await page
+    .locator("#settings-custom-instructions")
+    .fill("保留 Codex 原生交互");
+  await expect(page.locator("#settings-status")).toHaveText(
+    "设置：Custom instructions saved",
+  );
+  for (const [id, status] of [
+    ["settings-invite", "设置：Invite ready"],
+    ["settings-site-allow", "设置：example.com allowed"],
+    ["settings-site-block", "设置：blocked.example blocked"],
+    ["settings-system-permissions", "设置：System permissions opened"],
+    ["settings-memory-manage", "设置：Memory manager opened"],
+    ["settings-unarchive", "设置：Chat unarchived"],
+  ] as const) {
+    await page.locator(`#${id}`).click();
+    await expect(page.locator("#settings-status")).toHaveText(status);
+  }
   for (const id of [
     "settings-general",
     "settings-profile",
@@ -476,6 +863,7 @@ async function exerciseEveryNativeSurface(
 
 async function expectCommonThemeContract(page: Page) {
   await expect(page.locator(".qq06-frame")).toHaveCount(1);
+  await expectSkinOwnedDomNonInteractive(page);
   await expect(page.locator(".qq06-title")).toHaveText(
     "Codex 2006 - 优化 KV 读写成本",
   );
@@ -547,34 +935,10 @@ async function expectCommonThemeContract(page: Page) {
     );
   }
 
-  const expectedRoles = {
-    "nav-new": "nav-new",
-    "nav-projects": "nav-projects",
-    "nav-chats": "nav-chats",
-    "nav-scheduled": "nav-scheduled",
-    "nav-plugins": "nav-plugins",
-    "nav-sites": "nav-sites",
-    "nav-pull-requests": "nav-pull-requests",
-    "open-terminal": "terminal",
-    "open-review": "review",
-    "open-browser": "browser",
-    "open-computer": "computer-use",
-    "open-settings": "settings",
-    "approve-once": "approval-allow",
-    "deny-command": "approval-deny",
-    "attach-file": "attachment",
-    "attach-image": "image",
-    "attach-context": "context",
-    "environment-mode": "select",
-    "model-trigger": "model",
-    "generation-toggle": "stop",
-    "composer-input": "composer-input",
-    "settings-archived": "generic",
-    "settings-browser": "browser",
-    "settings-computer": "computer-use",
-    "more-archive": "generic",
-  } as const;
-  for (const [id, role] of Object.entries(expectedRoles)) {
+  expect(Object.keys(expectedContractRoles).sort()).toEqual(
+    [...contractControlIds].sort(),
+  );
+  for (const [id, role] of Object.entries(expectedContractRoles)) {
     await expect(page.locator(`#${id}`)).toHaveAttribute(
       "data-codex-skin-role",
       role,
@@ -659,6 +1023,7 @@ for (const platform of platformVariants) {
     await mountFormalTheme(page, platform.navigatorPlatform);
     await expectContractControlInventory(page);
     await expectCommonThemeContract(page);
+    await expectAccessibleFocusIndicator(page);
     await expectDesktopGeometry(page, platform);
     await expectThemeAssets(page);
     await exerciseEveryNativeSurface(page);
@@ -772,6 +1137,9 @@ test.describe("zoom and high-DPR synthetic contract", () => {
     await expect
       .poll(() => page.evaluate(() => window.devicePixelRatio))
       .toBe(2);
+
+    await page.locator("#environment-mode").selectOption("cloud");
+    await expect(page.locator("#context-state")).toHaveText("运行环境：Cloud");
 
     await page.locator("#model-trigger").click();
     await expectPortalInsideViewport(page, "model-menu");

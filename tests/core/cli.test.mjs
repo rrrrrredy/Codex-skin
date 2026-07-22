@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { executeCommand, parseArgs } from "../../core/cli.mjs";
+import {
+  createPublicSummary,
+  executeCommand,
+  main,
+  parseArgs,
+} from "../../core/cli.mjs";
+import { CodexSkinError } from "../../core/errors.mjs";
 import { startCdpServer } from "./helpers.mjs";
 
 const target = {
@@ -285,6 +291,252 @@ test("full core path discovers, upgrades WebSocket, loads the theme, and applies
     "Runtime.evaluate",
   ]);
 });
+
+test("main emits only a safe lifecycle summary while persisted state keeps cleanup data", async () => {
+  const sensitive = {
+    title: "PRIVATE_TITLE_SENTINEL",
+    url: "file:///C:/Users/PRIVATE_URL_SENTINEL/app.asar/index.html",
+    websocket: "ws://127.0.0.1:9222/devtools/page/PRIVATE_WEBSOCKET_SENTINEL",
+    themeRoot: "C:\\Users\\PRIVATE_THEME_ROOT_SENTINEL\\qq-2006",
+    scriptIdentifier: "PRIVATE_SCRIPT_IDENTIFIER_SENTINEL",
+    trustedRoot: "file:///C:/Users/PRIVATE_URL_SENTINEL/app.asar",
+  };
+  const privateTarget = {
+    ...target,
+    title: sensitive.title,
+    url: sensitive.url,
+    webSocketDebuggerUrl: sensitive.websocket,
+  };
+  const store = new MemoryStore();
+  const theme = {
+    root: sensitive.themeRoot,
+    manifest: {
+      id: "qq-2006",
+      name: "Codex 2006",
+      version: "1.0.0",
+      compatibility: { platforms: ["win32", "darwin"] },
+    },
+    sha256: "b".repeat(64),
+    css: "body{}",
+    renderer: "(function () {})",
+  };
+  const dependencies = {
+    platform: "win32",
+    now: () => new Date("2026-07-20T04:00:00.000Z"),
+    store,
+    discover: async () => privateTarget,
+    loadTheme: async () => theme,
+    verifySurface: async () => ({ ok: true, matched: ["main"] }),
+    inspectRuntime: async () => ({
+      active: true,
+      descriptor: {
+        id: theme.manifest.id,
+        version: theme.manifest.version,
+        sha256: theme.sha256,
+      },
+    }),
+    connect: async () => ({
+      async call(method, params) {
+        if (method === "Page.addScriptToEvaluateOnNewDocument") {
+          return { identifier: sensitive.scriptIdentifier };
+        }
+        if (
+          method === "Runtime.evaluate" &&
+          params.expression.includes("removed:")
+        ) {
+          return { result: { value: { removed: true } } };
+        }
+        if (method === "Runtime.evaluate") {
+          return {
+            result: { value: { ok: true, theme: { id: theme.manifest.id } } },
+          };
+        }
+        return {};
+      },
+      async close() {},
+    }),
+  };
+
+  const applied = await invokeMainForTest(
+    [
+      "apply",
+      "--port",
+      "9222",
+      "--state",
+      "private-state.json",
+      "--trusted-file-root",
+      sensitive.trustedRoot,
+    ],
+    dependencies,
+  );
+  assert.equal(applied.exitCode, 0);
+  assert.deepEqual(applied.value, {
+    schema_version: 1,
+    ok: true,
+    action: "apply",
+    state: "applied",
+    port: 9222,
+    applied: true,
+    removed: false,
+    injection_present: true,
+    theme: {
+      id: "qq-2006",
+      version: "1.0.0",
+      sha256: "b".repeat(64),
+    },
+    error: null,
+  });
+  assertPublicOutputIsRedacted(applied.stdout, Object.values(sensitive));
+  assert.equal(store.value.target.title, sensitive.title);
+  assert.equal(store.value.target.url, sensitive.url);
+  assert.equal(store.value.target.webSocketDebuggerUrl, sensitive.websocket);
+  assert.equal(store.value.theme.root, sensitive.themeRoot);
+  assert.equal(
+    store.value.injection.scriptIdentifier,
+    sensitive.scriptIdentifier,
+  );
+
+  const status = await invokeMainForTest(
+    ["status", "--port", "9222", "--state", "private-state.json"],
+    dependencies,
+  );
+  assert.equal(status.exitCode, 0);
+  assert.equal(status.value.action, "status");
+  assert.equal(status.value.state, "applied");
+  assert.equal(status.value.applied, true);
+  assert.equal(status.value.injection_present, true);
+  assertPublicOutputIsRedacted(status.stdout, Object.values(sensitive));
+
+  const removed = await invokeMainForTest(
+    ["remove", "--port", "9222", "--state", "private-state.json"],
+    dependencies,
+  );
+  assert.equal(removed.exitCode, 0);
+  assert.equal(removed.value.action, "remove");
+  assert.equal(removed.value.state, "removed");
+  assert.equal(removed.value.applied, false);
+  assert.equal(removed.value.removed, true);
+  assert.equal(removed.value.injection_present, false);
+  assertPublicOutputIsRedacted(removed.stdout, Object.values(sensitive));
+});
+
+test("main exposes only an error code and preserves a nonzero failure exit", async () => {
+  const sensitiveMessage =
+    "PRIVATE_ERROR_MESSAGE_SENTINEL at https://private.example/secret-title";
+  const sensitiveDetails = "PRIVATE_ERROR_DETAILS_SENTINEL";
+  const store = new MemoryStore();
+  const result = await invokeMainForTest(
+    ["status", "--port", "9222", "--state", "private-state.json"],
+    {
+      platform: "win32",
+      store,
+      discover: async () => {
+        throw new CodexSkinError("E_PRIVATE_TEST", sensitiveMessage, {
+          details: sensitiveDetails,
+          url: "https://private.example/details",
+        });
+      },
+    },
+  );
+
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(result.value.error, { code: "E_PRIVATE_TEST" });
+  assert.equal(result.value.ok, false);
+  assert.equal(result.value.state, "error");
+  assert.equal(result.value.injection_present, false);
+  assertPublicOutputIsRedacted(result.stdout, [
+    sensitiveMessage,
+    sensitiveDetails,
+    "https://private.example/details",
+    "private-title",
+  ]);
+  assert.equal(store.value.error.message, sensitiveMessage);
+  assert.equal(store.value.error.details.details, sensitiveDetails);
+});
+
+test("public summary bounds every value and remains parseable for malicious objects", () => {
+  const pathSentinel =
+    "C:\\Users\\PRIVATE_PATH_SENTINEL\\Codex\\secret-title.txt";
+  const urlSentinel = "https://private.example/PRIVATE_URL_SENTINEL";
+  const longSentinel = `PRIVATE_LONG_SENTINEL_${"x".repeat(512)}`;
+  const controlSentinel = "PRIVATE_CONTROL_SENTINEL\u0000\n\r\t";
+  const stdout = `${JSON.stringify(
+    createPublicSummary({
+      ok: true,
+      status: {
+        command: `apply:${pathSentinel}`,
+        state: longSentinel,
+        port: -9222,
+        target: {
+          title: controlSentinel,
+          url: urlSentinel,
+          webSocketDebuggerUrl: `ws://127.0.0.1:9222/${pathSentinel}`,
+        },
+        theme: {
+          id: pathSentinel,
+          version: controlSentinel,
+          sha256: "f".repeat(63) + urlSentinel,
+          root: pathSentinel,
+        },
+        injection: { scriptIdentifier: longSentinel },
+        error: {
+          code: `E_PRIVATE\n${urlSentinel}`,
+          message: controlSentinel,
+          details: { path: pathSentinel, oversized: longSentinel },
+        },
+      },
+    }),
+  )}\n`;
+
+  const parsed = JSON.parse(stdout);
+  assert.deepEqual(parsed, {
+    schema_version: 1,
+    ok: true,
+    action: null,
+    state: null,
+    port: null,
+    applied: false,
+    removed: false,
+    injection_present: true,
+    theme: { id: null, version: null, sha256: null },
+    error: { code: "E_INTERNAL" },
+  });
+  assertPublicOutputIsRedacted(stdout, [
+    pathSentinel,
+    urlSentinel,
+    longSentinel,
+    controlSentinel,
+    "PRIVATE_PATH_SENTINEL",
+    "PRIVATE_URL_SENTINEL",
+    "PRIVATE_LONG_SENTINEL",
+    "PRIVATE_CONTROL_SENTINEL",
+  ]);
+});
+
+async function invokeMainForTest(argv, dependencies) {
+  let stdout = "";
+  let stderr = "";
+  const exitCode = await main(
+    argv,
+    {
+      stdout: { write: (chunk) => (stdout += String(chunk)) },
+      stderr: { write: (chunk) => (stderr += String(chunk)) },
+    },
+    dependencies,
+  );
+  assert.equal(stderr, "");
+  return { exitCode, stdout, value: JSON.parse(stdout) };
+}
+
+function assertPublicOutputIsRedacted(stdout, sentinels) {
+  for (const sentinel of sentinels) {
+    assert.equal(
+      stdout.includes(sentinel),
+      false,
+      `public stdout leaked sensitive sentinel: ${sentinel}`,
+    );
+  }
+}
 
 class MemoryStore {
   constructor() {

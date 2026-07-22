@@ -349,5 +349,11 @@
   }
 
   refresh();
-  return { refresh, dispose };
+  return {
+    refresh,
+    dispose,
+    // The harness reuses the production selector for its non-interactive
+    // skin-owned DOM guard so new native control forms cannot drift past QA.
+    nativeControlSelector: CONTROL_SELECTOR,
+  };
 });

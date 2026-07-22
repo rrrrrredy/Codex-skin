@@ -21,6 +21,19 @@ export const DEFAULT_THEME_DIRECTORY = path.resolve(
   "themes",
   "qq-2006",
 );
+const PUBLIC_ACTIONS = Object.freeze(["apply", "remove", "status", "discover"]);
+const PUBLIC_STATES = Object.freeze([
+  "idle",
+  "discovering",
+  "connected",
+  "applied",
+  "removed",
+  "error",
+]);
+const PUBLIC_THEME_ID_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+const PUBLIC_THEME_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const PUBLIC_SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const PUBLIC_ERROR_CODE_PATTERN = /^E_[A-Z][A-Z0-9_]{0,61}$/;
 
 export async function executeCommand(options, dependencies = {}) {
   const deps = {
@@ -242,7 +255,8 @@ export async function executeCommand(options, dependencies = {}) {
             deps.now(),
           );
         } catch (_) {
-          // Keep the identifier in stdout if rollback fails so manual recovery remains possible.
+          // Do not expose the script identifier; the public result reports only
+          // that an injection may remain so the platform can fail closed.
         }
         throw error;
       }
@@ -411,7 +425,75 @@ export function parseArgs(argv) {
   return options;
 }
 
-export async function main(argv = process.argv.slice(2), io = {}) {
+export function createPublicSummary(result) {
+  const status = result?.status;
+  const action = allowPublicEnum(status?.command, PUBLIC_ACTIONS);
+  const state = allowPublicEnum(status?.state, PUBLIC_STATES);
+  const theme = isPlainRecord(status?.theme) ? status.theme : null;
+  const error = isPlainRecord(status?.error) ? status.error : null;
+  return {
+    schema_version: 1,
+    ok: result?.ok === true,
+    action,
+    state,
+    port:
+      Number.isSafeInteger(status?.port) &&
+      status.port >= 1 &&
+      status.port <= 65_535
+        ? status.port
+        : null,
+    applied: state === "applied",
+    removed: state === "removed",
+    injection_present:
+      status?.injection !== null && status?.injection !== undefined,
+    theme:
+      theme === null
+        ? null
+        : {
+            id: allowPublicString(theme.id, 64, PUBLIC_THEME_ID_PATTERN),
+            version: allowPublicString(
+              theme.version,
+              64,
+              PUBLIC_THEME_VERSION_PATTERN,
+            ),
+            sha256: allowPublicString(theme.sha256, 64, PUBLIC_SHA256_PATTERN),
+          },
+    error:
+      error === null
+        ? null
+        : {
+            code:
+              allowPublicString(error.code, 64, PUBLIC_ERROR_CODE_PATTERN) ??
+              "E_INTERNAL",
+          },
+  };
+}
+
+function allowPublicEnum(value, allowed) {
+  return typeof value === "string" && allowed.includes(value) ? value : null;
+}
+
+function allowPublicString(value, maxLength, pattern) {
+  return typeof value === "string" &&
+    value.length <= maxLength &&
+    pattern.test(value)
+    ? value
+    : null;
+}
+
+function isPlainRecord(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+export async function main(
+  argv = process.argv.slice(2),
+  io = {},
+  dependencies = {},
+) {
   const stdout = io.stdout ?? process.stdout;
   const stderr = io.stderr ?? process.stderr;
   let options;
@@ -425,9 +507,9 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     stderr.write(`${error.message}\n\n${usage()}\n`);
     return 2;
   }
-  const result = await executeCommand(options);
+  const result = await executeCommand(options, dependencies);
   stdout.write(
-    `${JSON.stringify(result.status, null, options.pretty ? 2 : 0)}\n`,
+    `${JSON.stringify(createPublicSummary(result), null, options.pretty ? 2 : 0)}\n`,
   );
   return result.ok ? 0 : 1;
 }

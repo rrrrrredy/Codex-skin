@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "evidence_type": "windows-real-package-zero-write-dry-run",
+  "recorded_at_utc": "2026-07-21T10:51:00.5210315Z",
+  "source": {
+    "repository": "https://github.com/rrrrrredy/Codex-skin",
+    "commit": "509d5064cc10e3ed3986160b63eb32f5fa2414b9",
+    "git_tree": "3b42362518d65192d78afb55bf1bdfddfc14431b",
+    "archive": {
+      "format": "git-archive-tar",
+      "prefix": "Codex-skin-509d506/",
+      "bytes": 3665920,
+      "sha256": "DCE0218B1BC3A809139297B3D849A8E8E2F1B4678C170E99D2BD980FCB3720C4",
+      "artifact_location": "developer scratch; not committed"
+    }
+  },
+  "host": {
+    "platform": "windows",
+    "os_version": "10.0.19045.0",
+    "architecture": "AMD64"
+  },
+  "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\install.ps1 install --dry-run --no-launch",
+  "directory_guard": {
+    "path": "%LOCALAPPDATA%\\CodexQQSkin",
+    "exists_before": false,
+    "exists_after": false
+  },
+  "result": {
+    "exit_code": 0,
+    "ok": true,
+    "command": "install",
+    "dry_run": true,
+    "launched": false,
+    "app_verified": true,
+    "package_identity": "OpenAI.Codex_2p2nqsd0c76g0!App",
+    "package_version": "26.715.7063.0",
+    "signature_kind": "Store",
+    "package_status": "Ok",
+    "version_certified": false,
+    "file_count": 19,
+    "tree_sha256": "d3ec83d8f4ac2c4aff9deee8ad7806227b1b53bddd2e65552bc41f401879759f",
+    "planned_release_path": "%LOCALAPPDATA%\\CodexQQSkin\\engine\\releases\\d3ec83d8f4ac2c4aff9deee8ad7806227b1b53bddd2e65552bc41f401879759f"
+  },
+  "evidence_boundary": {
+    "proves": [
+      "the official Windows Store package identity passed the installer's hard checks",
+      "the current 19-file managed payload produced a deterministic deployment plan",
+      "the dry-run did not create the managed installation root or launch Codex"
+    ],
+    "does_not_prove": [
+      "a live install, start, injection, native-control smoke test, restore, uninstall, or purge",
+      "compatibility with the current runtime DOM",
+      "macOS compatibility"
+    ]
+  }
+}

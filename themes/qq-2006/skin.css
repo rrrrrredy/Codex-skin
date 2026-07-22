@@ -14,6 +14,8 @@
   --qq06-blue-6: #084e9f;
   --qq06-ink: #173b67;
   --qq06-line: #79a9d7;
+  --qq06-focus-light: #ffffff;
+  --qq06-focus-dark: #062b57;
   color-scheme: light;
 }
 
@@ -472,8 +474,15 @@
 
 :root[data-codex-skin="qq-2006"]
   [data-codex-skin-control="true"]:focus-visible {
-  outline: 3px solid #ffbe2e !important;
+  /*
+   * A white inner ring plus a navy outer ring stays visible against the
+   * native white, QQ light-blue, and primary-blue surfaces. The outline is
+   * deliberately separate from the control border so focus is not conveyed
+   * by a subtle colour change alone.
+   */
+  outline: 3px solid var(--qq06-focus-dark) !important;
   outline-offset: 2px !important;
+  box-shadow: 0 0 0 2px var(--qq06-focus-light) !important;
 }
 
 :root[data-codex-skin="qq-2006"]
@@ -544,7 +553,10 @@
 
   :root[data-codex-skin="qq-2006"]
     [data-codex-skin-control="true"]:focus-visible {
-    outline-color: Highlight !important;
+    forced-color-adjust: auto;
+    outline: 3px solid Highlight !important;
+    outline-offset: 2px !important;
+    box-shadow: none !important;
   }
 }
 

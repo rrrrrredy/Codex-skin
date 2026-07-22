@@ -20,6 +20,16 @@ export const contractControlIds = [
   "stop-tool",
   "approve-once",
   "deny-command",
+  "open-commands",
+  "open-slash-commands",
+  "add-goal",
+  "toggle-plan-mode",
+  "attach-chrome",
+  "open-visualizations",
+  "run-web-search",
+  "generate-image",
+  "open-appshots",
+  "open-codex-micro",
   "composer-input",
   "attach-file",
   "attach-image",
@@ -44,17 +54,26 @@ export const contractControlIds = [
   "computer-allow",
   "computer-close",
   "settings-theme",
+  "settings-appearance-theme",
   "settings-notifications",
   "settings-general",
   "settings-profile",
+  "settings-invite",
   "settings-shortcuts",
+  "settings-shortcut-search",
   "settings-pets",
   "settings-browser",
+  "settings-site-allow",
+  "settings-site-block",
   "settings-computer",
+  "settings-system-permissions",
   "settings-personalization",
+  "settings-custom-instructions",
   "settings-suggested",
   "settings-memories",
+  "settings-memory-manage",
   "settings-archived",
+  "settings-unarchive",
   "settings-popout",
   "settings-close",
 ] as const;
@@ -67,7 +86,7 @@ export const nativeSurfaceFixtureMarkup = `<!doctype html>
     <style>
       html, body, #root { width: 100%; height: 100%; margin: 0; }
       body { color: #243449; background: #edf2f7; font: 13px/1.45 Inter, "Segoe UI", "PingFang SC", sans-serif; }
-      button, textarea, select { font: inherit; }
+      button, input, textarea, select { font: inherit; }
       button { cursor: pointer; }
       [hidden] { display: none !important; }
       :focus-visible { outline: 3px solid #f2a925; outline-offset: 2px; }
@@ -112,6 +131,10 @@ export const nativeSurfaceFixtureMarkup = `<!doctype html>
       .native-approval-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
       .native-approval .primary { border-color: #2770b9; color: #fff; background: #2f7dc8; }
       .native-approval output { margin-left: auto; color: #237448; font-size: 11px; }
+      .native-capabilities { grid-column: 1 / -1; }
+      .native-capability-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+      .native-capability-grid button { min-width: 0; padding: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .native-capabilities output { display: block; margin-top: 8px; color: #237448; }
       .native-composer { position: relative; margin: 0 12px 11px; padding: 8px 10px; overflow: visible; border: 1px solid #b9c8d9; border-radius: 11px; background: #fff; box-shadow: 0 3px 12px rgba(31,61,91,.10); }
       .native-context-states { display: flex; min-height: 24px; gap: 5px; overflow-x: auto; }
       .native-chip { display: inline-flex; align-items: center; flex: 0 0 auto; min-height: 22px; padding: 0 7px; border-radius: 5px; color: #4e6175; background: #eef3f8; }
@@ -133,6 +156,8 @@ export const nativeSurfaceFixtureMarkup = `<!doctype html>
       .native-modal-backdrop { position: fixed; inset: 0; background: rgba(15,35,60,.28); }
       .native-modal { top: 50%; left: 50%; width: min(480px, calc(100vw - 32px)); max-height: min(680px, 68vh); overflow: auto; padding: 14px; border: 1px solid #8ea7c0; border-radius: 11px; transform: translate(-50%, -50%); }
       .native-setting-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; margin: 8px 0; padding: 8px; border-radius: 7px; background: #f2f6fa; }
+      .native-setting-row input, .native-setting-row select, .native-setting-row textarea { box-sizing: border-box; width: min(250px, 58%); min-height: 30px; border: 1px solid #c8d3df; border-radius: 7px; color: #304156; background: #fff; }
+      .native-setting-row textarea { min-height: 52px; resize: vertical; }
       body[data-native-theme="dim"] .native-shell { filter: saturate(.88) brightness(.94); }
       @media (max-width: 1100px) {
         .native-workspace { grid-template-columns: minmax(0, 1fr); }
@@ -147,6 +172,7 @@ export const nativeSurfaceFixtureMarkup = `<!doctype html>
         .native-header-copy { min-width: 94px; }
         .native-header-actions { max-width: 48%; }
         .native-state-grid { grid-template-columns: 1fr; }
+        .native-capability-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .native-feed { padding-inline: 10px; }
         .native-composer { margin-inline: 7px; }
         .native-secondary { padding-inline: 7px; }
@@ -224,6 +250,22 @@ powershell -File .\\install.ps1 verify</code></pre>
                     <output id="approval-status">等待选择</output>
                   </div>
                 </section>
+                <section aria-label="原生能力入口" class="native-card native-capabilities">
+                  <header class="native-card-head"><strong>原生能力入口</strong><span>合成状态面</span></header>
+                  <div class="native-capability-grid">
+                    <button data-contract-control id="open-commands" type="button">Commands</button>
+                    <button data-contract-control id="open-slash-commands" type="button">Slash commands</button>
+                    <button data-contract-control id="add-goal" type="button">Goal</button>
+                    <button aria-pressed="false" data-contract-control id="toggle-plan-mode" type="button">Plan mode</button>
+                    <button data-contract-control id="attach-chrome" type="button">Attach Google Chrome</button>
+                    <button data-contract-control id="open-visualizations" type="button">Visualizations</button>
+                    <button data-contract-control id="run-web-search" type="button">Web search</button>
+                    <button data-contract-control id="generate-image" type="button">Image generation</button>
+                    <button data-contract-control id="open-appshots" type="button">Appshots</button>
+                    <button data-contract-control id="open-codex-micro" type="button">Codex Micro</button>
+                  </div>
+                  <output aria-live="polite" id="capability-status">能力：等待操作</output>
+                </section>
               </div>
             </div>
           </section>
@@ -297,17 +339,26 @@ powershell -File .\\install.ps1 verify</code></pre>
     <section aria-label="设置" aria-modal="true" class="native-modal native-portal" hidden id="settings-modal" role="dialog">
       <header><h2>设置</h2><button aria-label="关闭设置" data-contract-control id="settings-close" type="button">关闭</button></header>
       <div class="native-setting-row"><span>Appearance</span><button aria-pressed="false" data-contract-control data-layer-initial id="settings-theme" type="button">切换原生主题</button></div>
+      <div class="native-setting-row"><label for="settings-appearance-theme">Theme</label><select aria-label="Appearance theme" data-contract-control id="settings-appearance-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
       <div class="native-setting-row"><span>Notifications</span><button aria-pressed="false" data-contract-control id="settings-notifications" type="button">完成提醒</button></div>
       <div class="native-setting-row"><span>General</span><button data-contract-control id="settings-general" type="button">通用偏好</button></div>
       <div class="native-setting-row"><span>Profile</span><button data-contract-control id="settings-profile" type="button">查看资料</button></div>
+      <div class="native-setting-row"><span>Invite</span><button data-contract-control id="settings-invite" type="button">Invite a friend</button></div>
       <div class="native-setting-row"><span>Keyboard shortcuts</span><button data-contract-control id="settings-shortcuts" type="button">快捷键</button></div>
+      <div class="native-setting-row"><label for="settings-shortcut-search">Shortcut search</label><input aria-label="Search keyboard shortcuts" data-contract-control id="settings-shortcut-search" placeholder="Search shortcuts" type="search" /></div>
       <div class="native-setting-row"><span>Pets</span><button data-contract-control id="settings-pets" type="button">宠物</button></div>
       <div class="native-setting-row"><span>Browser</span><button data-contract-control id="settings-browser" type="button">浏览器权限</button></div>
+      <div class="native-setting-row"><span>Website access</span><button data-contract-control id="settings-site-allow" type="button">Allow example.com</button></div>
+      <div class="native-setting-row"><span>Website blocklist</span><button data-contract-control id="settings-site-block" type="button">Block blocked.example</button></div>
       <div class="native-setting-row"><span>Computer Use</span><button data-contract-control id="settings-computer" type="button">Computer Use 权限</button></div>
+      <div class="native-setting-row"><span>System permissions</span><button data-contract-control id="settings-system-permissions" type="button">Open system permissions</button></div>
       <div class="native-setting-row"><span>Personalization</span><button data-contract-control id="settings-personalization" type="button">个性化</button></div>
+      <div class="native-setting-row"><label for="settings-custom-instructions">Custom instructions</label><textarea aria-label="Custom instructions" data-contract-control id="settings-custom-instructions" placeholder="How should Codex respond?"></textarea></div>
       <div class="native-setting-row"><span>Suggested prompts</span><button data-contract-control id="settings-suggested" type="button">建议提示</button></div>
       <div class="native-setting-row"><span>Memories</span><button data-contract-control id="settings-memories" type="button">记忆</button></div>
+      <div class="native-setting-row"><span>Memory management</span><button data-contract-control id="settings-memory-manage" type="button">Manage memories</button></div>
       <div class="native-setting-row"><span>Archived chats</span><button data-contract-control id="settings-archived" type="button">归档会话</button></div>
+      <div class="native-setting-row"><span>Archived item</span><button data-contract-control id="settings-unarchive" type="button">Unarchive chat</button></div>
       <div class="native-setting-row"><span>Pop out / Always on top</span><button data-contract-control id="settings-popout" type="button">浮窗设置</button></div>
       <output id="settings-status">设置：未更改</output>
     </section>
@@ -435,6 +486,30 @@ export async function installNativeSurfaceInteractions(page: Page) {
     element("approve-once").addEventListener("click", () => {
       text("approval-status", "已允许一次");
     });
+
+    const capabilityStates: Record<string, string> = {
+      "open-commands": "能力：Commands 已打开",
+      "open-slash-commands": "能力：Slash commands 已打开",
+      "add-goal": "能力：Goal 已添加",
+      "toggle-plan-mode": "能力：Plan mode 已启用",
+      "attach-chrome": "能力：Google Chrome 已附加",
+      "open-visualizations": "能力：Visualizations 已打开",
+      "run-web-search": "能力：Web search 已运行",
+      "generate-image": "能力：Image generation 已启动",
+      "open-appshots": "能力：Appshots 已打开",
+      "open-codex-micro": "能力：Codex Micro 已打开",
+    };
+    for (const [id, state] of Object.entries(capabilityStates)) {
+      element<HTMLButtonElement>(id).addEventListener("click", (event) => {
+        if (id === "toggle-plan-mode") {
+          (event.currentTarget as HTMLButtonElement).setAttribute(
+            "aria-pressed",
+            "true",
+          );
+        }
+        text("capability-status", state);
+      });
+    }
 
     for (const [buttonId, stateId, stateText] of [
       ["attach-file", "attachment-state", "附件：验证记录.txt"],
@@ -579,6 +654,38 @@ export async function installNativeSurfaceInteractions(page: Page) {
         );
       },
     );
+    element<HTMLSelectElement>("settings-appearance-theme").addEventListener(
+      "change",
+      (event) => {
+        const value = (event.currentTarget as HTMLSelectElement).value;
+        text("settings-status", `设置：Appearance ${value}`);
+      },
+    );
+    element<HTMLInputElement>("settings-shortcut-search").addEventListener(
+      "input",
+      (event) => {
+        const value = (event.currentTarget as HTMLInputElement).value;
+        text("settings-status", `设置：Shortcut search ${value}`);
+      },
+    );
+    element<HTMLTextAreaElement>(
+      "settings-custom-instructions",
+    ).addEventListener("input", () => {
+      text("settings-status", "设置：Custom instructions saved");
+    });
+    const settingsActionStates: Record<string, string> = {
+      "settings-invite": "设置：Invite ready",
+      "settings-site-allow": "设置：example.com allowed",
+      "settings-site-block": "设置：blocked.example blocked",
+      "settings-system-permissions": "设置：System permissions opened",
+      "settings-memory-manage": "设置：Memory manager opened",
+      "settings-unarchive": "设置：Chat unarchived",
+    };
+    for (const [id, state] of Object.entries(settingsActionStates)) {
+      element<HTMLButtonElement>(id).addEventListener("click", () => {
+        text("settings-status", state);
+      });
+    }
     for (const id of [
       "settings-general",
       "settings-profile",
