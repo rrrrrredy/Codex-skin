@@ -11,7 +11,7 @@ macos_installer="$(<"$REPO_ROOT/macos/codex-skin")"
 for required in \
   'EXPECTED_BUNDLE_ID="com.openai.codex"' \
   'EXPECTED_TEAM_ID="2DC432GLL2"' \
-  'CERTIFIED_APP_VERSIONS=("26.715.4045")' \
+  'CERTIFIED_APP_VERSIONS=()' \
   'version_certified' \
   'fixture_restricted' \
   'app_ambiguous' \
@@ -201,9 +201,9 @@ set -e
 (( unknown_doctor_status == 0 ))
 [[ "$unknown_doctor_output" == *'"ok":true'* && "$unknown_doctor_output" == *'"name":"codex_version","ok":false,"optional":true,"version_certified":false'* ]]
 [[ "$unknown_doctor_output" == *'"name":"cdp_endpoint","state":"absent","ok":false,"optional":true'* ]]
-[[ "$unknown_doctor_output" == *'not in the tested list'* && "$unknown_doctor_output" == *'unique Codex DOM fingerprint'* ]]
+[[ "$unknown_doctor_output" == *'has not been certified on a real target machine'* && "$unknown_doctor_output" == *'unique Codex DOM fingerprint'* ]]
 [[ "$unknown_doctor_output" == *'"trusted_file_root":'*'/Contents/Resources/app.asar"'* ]]
-[[ "$dry_output" == *'not in the tested list'* && "$dry_output" == *'unique Codex DOM fingerprint'* ]]
+[[ "$dry_output" == *'has not been certified on a real target machine'* && "$dry_output" == *'unique Codex DOM fingerprint'* ]]
 [[ ! -e "$STATE_ROOT" && ! -e "$ENGINE_ROOT" ]]
 
 rm -f "$APP_BUNDLE/Contents/Resources/app.asar"
@@ -713,9 +713,9 @@ install_state_content="$(<"$STATE_ROOT/install-state.json")"
 install_state_content="${install_state_content/\"enabled\":true/\"enabled\":false}"
 printf '%s\n' "$install_state_content" > "$STATE_ROOT/install-state.json"
 repair_output="$(bash "$REPO_ROOT/install.sh" install --no-launch --port "$TEST_PORT" --source-root "$SOURCE_ROOT" --state-root "$STATE_ROOT" --engine-root "$ENGINE_ROOT" --app-bundle "$APP_BUNDLE")"
-[[ "$repair_output" == *'"ok":true'* && "$repair_output" == *"\"release_path\":\"$release\""* && "$repair_output" == *'"version_certified":true'* ]]
+[[ "$repair_output" == *'"ok":true'* && "$repair_output" == *"\"release_path\":\"$release\""* && "$repair_output" == *'"version_certified":false'* ]]
 grep -F '"app_version":"26.715.4045"' "$STATE_ROOT/app-receipt.json" >/dev/null
-grep -F '"version_certified":true' "$STATE_ROOT/app-receipt.json" >/dev/null
+grep -F '"version_certified":false' "$STATE_ROOT/app-receipt.json" >/dev/null
 
 printf '{"state":"applied","port":%s,"injection":{"scriptIdentifier":"stale-before-corrupt-uninstall"}}\n' "$TEST_PORT" > "$STATE_ROOT/session-status.json"
 printf '\ncorrupt-before-uninstall\n' >> "$release/core/errors.mjs"

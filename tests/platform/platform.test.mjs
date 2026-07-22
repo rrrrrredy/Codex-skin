@@ -34,7 +34,7 @@ test("platform launchers preserve the signed app and use loopback CDP", async ()
 
   assert.match(windows, /Get-AppxPackage/);
   assert.match(windows, /OpenAI\.Codex_2p2nqsd0c76g0/);
-  assert.match(windows, /CertifiedPackageVersions = @\('26\.715\.4045\.0'\)/);
+  assert.match(windows, /CertifiedPackageVersions = @\(\)/);
   assert.match(windows, /version_certified/);
   assert.match(windows, /Runtime Codex DOM fingerprinting/);
   assert.match(windows, /live_identity_receipt/);
@@ -72,7 +72,7 @@ test("platform launchers preserve the signed app and use loopback CDP", async ()
   assert.doesNotMatch(windows, /launched = \$true/);
   assert.match(macos, /EXPECTED_BUNDLE_ID="com\.openai\.codex"/);
   assert.match(macos, /EXPECTED_TEAM_ID="2DC432GLL2"/);
-  assert.match(macos, /CERTIFIED_APP_VERSIONS=\("26\.715\.4045"\)/);
+  assert.match(macos, /CERTIFIED_APP_VERSIONS=\(\)/);
   assert.match(macos, /ELECTRON_RUN_AS_NODE=1/);
   assert.match(macos, /\/usr\/bin\/codesign --verify --deep --strict/);
   assert.match(macos, /\/usr\/sbin\/spctl --assess --type execute --verbose=4/);

@@ -10,7 +10,7 @@ PRODUCT_NAME="CodexQQSkin"
 PURGE_PHRASE="PURGE-CODEX-QQ-SKIN"
 EXPECTED_BUNDLE_ID="com.openai.codex"
 EXPECTED_TEAM_ID="2DC432GLL2"
-CERTIFIED_APP_VERSIONS=("26.715.4045")
+CERTIFIED_APP_VERSIONS=()
 STATE_MARKER_NAME=".codex-qq-skin-state-root"
 ENGINE_MARKER_NAME=".codex-qq-skin-engine-root"
 LAUNCHER_MARKER_NAME=".codex-qq-skin-launcher-root"
@@ -915,7 +915,11 @@ set_version_advisory() {
     CODEX_VERSION_WARNING=""
   else
     CODEX_VERSION_CERTIFIED=0
-    CODEX_VERSION_WARNING="App version $CODEX_APP_VERSION is not in the tested list ($(certified_app_versions_csv)). Continuing after official-app verification; start remains fail-closed on the unique Codex DOM fingerprint."
+    if (( ${#CERTIFIED_APP_VERSIONS[@]} == 0 )); then
+      CODEX_VERSION_WARNING="App version $CODEX_APP_VERSION has not been certified on a real target machine for this release. Continuing after official-app verification; start remains fail-closed on the unique Codex DOM fingerprint."
+    else
+      CODEX_VERSION_WARNING="App version $CODEX_APP_VERSION is not in the tested list ($(certified_app_versions_csv)). Continuing after official-app verification; start remains fail-closed on the unique Codex DOM fingerprint."
+    fi
   fi
 }
 
